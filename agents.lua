@@ -324,19 +324,23 @@ local function each_pane(fn)
 end
 
 -- 全サイドバーを描き直す(内容・幅が前回と同じペインは何もしない)
-local drawn = {} -- pane_id -> 前回描画したテキスト
+-- 全サイドバーを描き直す(内容・サイズが前回と同じペインは何もしない)
+--   ウィンドウのリサイズ中はペインが一瞬細くなり、WezTerm のリフローで中身が崩れるため
+--   window-resized で drawn を空にして必ず描き直す
+local drawn = {} -- pane_id -> { text, cols, rows }
 local function draw_sidebars(items)
     local now = os.time()
     each_pane(function(p)
         if not is_sidebar(p) then return end
-        local cols = p:get_dimensions().cols
-        local text = M.render_sidebar(items, cols, now)
+        local dims = p:get_dimensions()
+        local text = M.render_sidebar(items, dims.cols, now)
         local id = p:pane_id()
-        if drawn[id] == text then return end
+        local last = drawn[id]
+        if last and last.text == text and last.cols == dims.cols and last.rows == dims.viewport_rows then return end
         local body = text:gsub("\n", "\r\n")
-        -- 画面消去 + カーソル非表示 + 自動折り返し無効 の後に本文
-        p:inject_output("\27[?25l\27[?7l\27[H\27[2J" .. body)
-        drawn[id] = text
+        -- カーソル非表示 + 自動折り返し無効 + 画面とスクロールバックを消去 の後に本文
+        p:inject_output("\27[?25l\27[?7l\27[H\27[2J\27[3J" .. body)
+        drawn[id] = { text = text, cols = dims.cols, rows = dims.viewport_rows }
     end)
 end
 
@@ -356,9 +360,8 @@ local function ensure_sidebar(window)
     -- 重複して作られていたら1つ残して閉じる
     for i = 2, #sidebars do close_sidebar(sidebars[i]) end
     if #sidebars > 0 then
-        -- 幅が大きく崩れていたら(旧バージョンの split など)作り直す
-        local cols = sidebars[1]:get_dimensions().cols
-        if cols > M.SIDEBAR_COLS * 2 then close_sidebar(sidebars[1]) end
+        -- 幅の自動調整はしない: wezterm cli adjust-pane-size は --pane-id ではなく
+        -- タブのアクティブペインを動かすため、入力中のペインが縮み続けてしまう
         return
     end
 
@@ -428,6 +431,12 @@ function M.setup()
         window:set_right_status(wezterm.format(cells))
         -- 一覧は左サイドバーに出すので、無効化しているときだけタブバー左に表示
         window:set_left_status(sidebar_enabled() and "" or M.left_status())
+    end)
+
+    -- フルスクリーン切り替えなどでウィンドウのサイズが変わったら、全サイドバーを描き直す
+    wezterm.on("window-resized", function(window, pane)
+        drawn = {}
+        draw_sidebars(M.collect())
     end)
 
     wezterm.on("user-var-changed", function(window, pane, name, value)

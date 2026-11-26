@@ -2,7 +2,7 @@
 package.path = "./?.lua;" .. package.path
 local glyph = setmetatable({}, { __index = function(_, k) return "[" .. k .. "]" end })
 package.loaded.wezterm = {
-    home_dir = "/tmp/home", config_dir = "/tmp/cfg", GLOBAL = {},
+    home_dir = "/tmp/home", config_dir = "/tmp/cfg", executable_dir = "/tmp/bin", GLOBAL = {},
     nerdfonts = glyph, action = setmetatable({}, { __index = function() return function() end end }),
     truncate_right = function(s, n) return s:sub(1, n) end,
     on = function() end,
