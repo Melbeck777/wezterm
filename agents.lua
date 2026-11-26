@@ -57,10 +57,12 @@ function M.parse_state(raw)
     if not STATE[state] then return "unknown", nil end
     return state, tonumber(ts)
 end
+
 local parse_state = M.parse_state
 
 -- Claude Code はタイトル先頭に状態を出す: 実行中はスピナー、停止中は ✳
-local SPINNERS = { ["◐"] = true, ["◓"] = true, ["◑"] = true, ["◒"] = true, ["·"] = true, ["✢"] = true, ["✶"] = true, ["✻"] = true, ["✽"] = true }
+local SPINNERS = { ["◐"] = true, ["◓"] = true, ["◑"] = true, ["◒"] = true, ["·"] = true, ["✢"] = true, ["✶"] = true,
+    ["✻"] = true, ["✽"] = true }
 function M.title_state(title)
     local first = (title or ""):match("^[%z\1-\127\194-\244][\128-\191]*")
     if not first then return nil end
@@ -87,6 +89,7 @@ function M.elapsed(since, now)
     if s < 3600 then return math.floor(s / 60) .. "m" end
     return string.format("%dh%02dm", math.floor(s / 3600), math.floor(s % 3600 / 60))
 end
+
 local elapsed = M.elapsed
 
 -- サイドバーペインかどうか
@@ -127,10 +130,15 @@ function M.collect()
                         local info = inspect(p, now)
                         if info.name then
                             table.insert(list, {
-                                pane = p, tab = tab, window = win,
+                                pane = p,
+                                tab = tab,
+                                window = win,
                                 workspace = win:get_workspace(),
-                                name = info.name, state = state, since = since,
-                                dir = info.dir, tab_index = tab_index,
+                                name = info.name,
+                                state = state,
+                                since = since,
+                                dir = info.dir,
+                                tab_index = tab_index,
                             })
                         end
                     end
@@ -213,8 +221,8 @@ function M.tab_badge(pane_info)
 end
 
 -- 左ステータス(サイドバー非表示時のみ): セッションごとの状態を横に並べる
-local LEFT_MAX_ITEMS = 6   -- これ以上は "+N" にまとめる
-local LEFT_DIR_WIDTH = 14  -- ディレクトリ名の最大幅
+local LEFT_MAX_ITEMS = 6  -- これ以上は "+N" にまとめる
+local LEFT_DIR_WIDTH = 14 -- ディレクトリ名の最大幅
 
 function M.left_status()
     local items = M.collect()
