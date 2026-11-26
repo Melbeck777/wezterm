@@ -1,0 +1,451 @@
+-- エージェントセッション(Claude Code 等)の一覧表示・状態管理
+--   状態は Claude Code の hooks(scripts/agent-state.sh)から OSC 1337 SetUserVar で
+--   "agent_state" を受け取る。値の形式: "<state>:<unix秒>"
+--   state = idle | running | waiting | done | ended
+--   hooks 未登録のセッションはペインタイトル(Claude Code のスピナー/✳)から推定する
+--
+-- 負荷を抑えるための方針
+--   - 判定はペインのユーザ変数とタイトル(どちらも WezTerm のメモリ上の値)だけで行う
+--   - OS へのプロセス問い合わせは「エージェントらしいペイン」に限り、SWEEP_SEC ごとに1回
+--   - サイドバーは WezTerm が inject_output で直接描画し、内容が変わったときだけ描き直す
+--   - AI(LLM)は一切呼ばないので token 消費は 0
+local wezterm = require("wezterm")
+local act = wezterm.action
+
+local M = {}
+
+-- 検出対象のエージェント(実行ファイル名 / argv のbasename)
+local AGENTS = { claude = true, codex = true, gemini = true, cagent = true, junie = true, aider = true }
+local SHELLS = { zsh = true, bash = true, fish = true, sh = true }
+local SWEEP_SEC = 10 -- プロセス確認(終了済みの取りこぼし対策)の間隔
+
+local nf = wezterm.nerdfonts
+local STATE = {
+    waiting = { icon = nf.md_bell_ring, color = "#f7768e", label = "入力待ち", order = 1 },
+    done    = { icon = nf.md_check_circle, color = "#9ece6a", label = "完了", order = 2 },
+    running = { icon = nf.md_progress_clock, color = "#e0af68", label = "実行中", order = 3 },
+    idle    = { icon = nf.md_sleep, color = "#7aa2f7", label = "待機", order = 4 },
+    unknown = { icon = nf.md_robot, color = "#7a8288", label = "不明", order = 5 },
+}
+M.STATE = STATE
+
+local function basename(path)
+    return path and path:match("([^/]+)$") or nil
+end
+
+-- ペインで動いているエージェント名を返す(なければ nil)。OS への問い合わせが発生するので頻繁に呼ばない
+local function agent_name(pane)
+    local ok, info = pcall(function() return pane:get_foreground_process_info() end)
+    if not ok or not info then return nil end
+    local exe = info.executable or ""
+    -- ネイティブ版 Claude Code は ~/.local/share/claude/versions/<ver> が実体
+    if exe:find("/claude/versions/", 1, true) then return "claude" end
+    local base = basename(exe) or info.name
+    if AGENTS[base] then return base end
+    for _, arg in ipairs(info.argv or {}) do
+        local b = basename(arg)
+        if b and AGENTS[b] then return b end
+    end
+    return nil
+end
+
+-- hooks の値 → state, since。ended は nil(一覧から外す)
+function M.parse_state(raw)
+    local state, ts = (raw or ""):match("^(%a+):(%d+)$")
+    if not state then return "unknown", nil end
+    if state == "ended" then return nil, nil end
+    if not STATE[state] then return "unknown", nil end
+    return state, tonumber(ts)
+end
+local parse_state = M.parse_state
+
+-- Claude Code はタイトル先頭に状態を出す: 実行中はスピナー、停止中は ✳
+local SPINNERS = { ["◐"] = true, ["◓"] = true, ["◑"] = true, ["◒"] = true, ["·"] = true, ["✢"] = true, ["✶"] = true, ["✻"] = true, ["✽"] = true }
+function M.title_state(title)
+    local first = (title or ""):match("^[%z\1-\127\194-\244][\128-\191]*")
+    if not first then return nil end
+    if first == "✳" then return "idle" end
+    if SPINNERS[first] then return "running" end
+    -- 点字スピナー(U+2800〜U+28FF)
+    local b1, b2 = first:byte(1, 2)
+    if b1 == 0xE2 and b2 and b2 >= 0xA0 and b2 <= 0xA3 then return "running" end
+    return nil
+end
+
+local function cwd_short(pane)
+    local url = pane:get_current_working_dir()
+    if not url then return "" end
+    local path = type(url) == "userdata" and url.file_path or tostring(url):gsub("^file://[^/]*", "")
+    return basename(path:gsub("/$", "")) or path
+end
+
+-- 経過時間(分単位。毎秒の描き直しを避けるため秒は出さない)
+function M.elapsed(since, now)
+    if not since then return "" end
+    local s = (now or os.time()) - since
+    if s < 60 then return "<1m" end
+    if s < 3600 then return math.floor(s / 60) .. "m" end
+    return string.format("%dh%02dm", math.floor(s / 3600), math.floor(s % 3600 / 60))
+end
+local elapsed = M.elapsed
+
+-- サイドバーペインかどうか
+local function is_sidebar(p)
+    local known = wezterm.GLOBAL.agent_sidebar_panes or {}
+    return known[tostring(p:pane_id())] == true or p:get_user_vars().agent_sidebar ~= nil
+end
+
+-- プロセス確認の結果キャッシュ: pane_id -> { name, dir, at }
+local sweep = {}
+local function inspect(p, now)
+    local id = p:pane_id()
+    local c = sweep[id]
+    if c and now - c.at < SWEEP_SEC then return c end
+    c = { name = agent_name(p), dir = cwd_short(p), at = now }
+    sweep[id] = c
+    return c
+end
+
+-- 全ワークスペースのエージェントセッションを収集
+local cache = { at = -1, items = {} }
+function M.collect()
+    local now = os.time()
+    if cache.at == now then return cache.items end -- 同じ秒の中では使い回す
+    local list = {}
+    for _, win in ipairs(wezterm.mux.all_windows()) do
+        for tab_index, tab in ipairs(win:tabs()) do
+            for _, p in ipairs(tab:panes()) do
+                local vars = p:get_user_vars()
+                if vars.agent_sidebar == nil then
+                    local state, since
+                    if vars.agent_state then
+                        state, since = parse_state(vars.agent_state)
+                    else
+                        state = M.title_state(p:get_title())
+                    end
+                    if state then
+                        local info = inspect(p, now)
+                        if info.name then
+                            table.insert(list, {
+                                pane = p, tab = tab, window = win,
+                                workspace = win:get_workspace(),
+                                name = info.name, state = state, since = since,
+                                dir = info.dir, tab_index = tab_index,
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        local oa, ob = STATE[a.state].order, STATE[b.state].order
+        if oa ~= ob then return oa < ob end
+        return (a.since or math.huge) < (b.since or math.huge) -- 長く待たせている順
+    end)
+    cache = { at = now, items = list }
+    return list
+end
+
+local function invalidate() cache.at = -1 end
+
+local function focus(window, pane, item)
+    if item.workspace ~= wezterm.mux.get_active_workspace() then
+        window:perform_action(act.SwitchToWorkspace({ name = item.workspace }), pane)
+    end
+    item.tab:activate()
+    item.pane:activate()
+end
+
+-- 一覧ピッカー(選択でそのペインへジャンプ)
+function M.picker()
+    return wezterm.action_callback(function(window, pane)
+        local items = M.collect()
+        if #items == 0 then
+            window:toast_notification("agents", "起動中のエージェントはありません", nil, 2000)
+            return
+        end
+        local choices = {}
+        for i, it in ipairs(items) do
+            local st = STATE[it.state]
+            local label = wezterm.format({
+                { Foreground = { Color = st.color } },
+                { Text = string.format("%s %-4s", st.icon, st.label) },
+                "ResetAttributes",
+                { Text = string.format("  %-6s %-24s [%s]  %s", it.name, it.dir, it.workspace, elapsed(it.since)) },
+            })
+            table.insert(choices, { id = tostring(i), label = label })
+        end
+        window:perform_action(act.InputSelector({
+            title = "Agent sessions",
+            choices = choices,
+            fuzzy = true,
+            fuzzy_description = "agent> ",
+            action = wezterm.action_callback(function(win, p, id)
+                if id then focus(win, p, items[tonumber(id)]) end
+            end),
+        }), pane)
+    end)
+end
+
+-- 対応が必要なセッション(入力待ち→完了の順、古い順)へジャンプ
+function M.next_attention()
+    return wezterm.action_callback(function(window, pane)
+        for _, it in ipairs(M.collect()) do
+            if (it.state == "waiting" or it.state == "done") and it.pane:pane_id() ~= pane:pane_id() then
+                focus(window, pane, it)
+                return
+            end
+        end
+        window:toast_notification("agents", "対応待ちのセッションはありません", nil, 2000)
+    end)
+end
+
+-- タブタイトル用: アクティブペインのエージェント状態アイコン(PaneInformation を受け取る)
+function M.tab_badge(pane_info)
+    local proc = basename(pane_info.foreground_process_name or "") or ""
+    if SHELLS[proc] then return nil end
+    local raw = (pane_info.user_vars or {}).agent_state
+    local state
+    if raw then state = parse_state(raw) else state = M.title_state(pane_info.title) end
+    if not state or state == "unknown" then return nil end
+    return STATE[state]
+end
+
+-- 左ステータス(サイドバー非表示時のみ): セッションごとの状態を横に並べる
+local LEFT_MAX_ITEMS = 6   -- これ以上は "+N" にまとめる
+local LEFT_DIR_WIDTH = 14  -- ディレクトリ名の最大幅
+
+function M.left_status()
+    local items = M.collect()
+    if #items == 0 then return "" end
+    local cells = { { Foreground = { Color = "#7a8288" } }, { Text = " " .. nf.md_robot .. " " .. #items .. "  " } }
+    for i, it in ipairs(items) do
+        if i > LEFT_MAX_ITEMS then
+            table.insert(cells, { Foreground = { Color = "#7a8288" } })
+            table.insert(cells, { Text = "+" .. (#items - LEFT_MAX_ITEMS) .. "  " })
+            break
+        end
+        local st = STATE[it.state]
+        local t = elapsed(it.since)
+        table.insert(cells, { Foreground = { Color = st.color } })
+        table.insert(cells, { Text = st.icon .. " " })
+        table.insert(cells, { Foreground = { Color = "#c8ccd4" } })
+        table.insert(cells, { Text = wezterm.truncate_right(it.dir, LEFT_DIR_WIDTH) })
+        if t ~= "" then
+            table.insert(cells, { Foreground = { Color = "#7a8288" } })
+            table.insert(cells, { Text = " " .. t })
+        end
+        table.insert(cells, { Text = "  " })
+    end
+    table.insert(cells, { Foreground = { Color = "#5c6d74" } })
+    table.insert(cells, { Text = "│ " })
+    return wezterm.format(cells)
+end
+
+----------------------------------------------------
+-- 左サイドバー
+--   各タブの一番左に scripts/agent-sidebar.sh(入力を待つだけ)のペインを差し込み、
+--   中身は WezTerm が inject_output で直接描画する
+----------------------------------------------------
+M.SIDEBAR_COLS = 28
+local SIDEBAR_SCRIPT = wezterm.config_dir .. "/scripts/agent-sidebar.sh"
+local SIDEBAR_VERSION = 2 -- 描画方式を変えたら上げる(古いサイドバーを作り直す)
+
+local function ansi_fg(hex)
+    local r, g, b = hex:match("^#(%x%x)(%x%x)(%x%x)$")
+    return string.format("\27[38;2;%d;%d;%dm", tonumber(r, 16), tonumber(g, 16), tonumber(b, 16))
+end
+local RESET = "\27[0m"
+local GRAY, TEXT = "#7a8288", "#c8ccd4"
+
+-- サイドバーに表示するテキスト(ANSI カラー付き、改行は \n)を items から組み立てる
+function M.render_sidebar(items, width, now)
+    width = width or M.SIDEBAR_COLS
+    local inner = math.max(width - 2, 8)
+    local lines = {}
+    local function add(s) table.insert(lines, s) end
+
+    local count = {}
+    for _, it in ipairs(items) do count[it.state] = (count[it.state] or 0) + 1 end
+    local summary = {}
+    for _, key in ipairs({ "running", "waiting", "done", "idle", "unknown" }) do
+        if count[key] then
+            table.insert(summary, ansi_fg(STATE[key].color) .. STATE[key].icon .. " " .. count[key])
+        end
+    end
+
+    add(ansi_fg(GRAY) .. " " .. nf.md_robot .. " AI SESSIONS " .. #items .. RESET)
+    add(" " .. table.concat(summary, "  ") .. RESET)
+    add(ansi_fg("#3b4252") .. " " .. string.rep("─", inner) .. RESET)
+    if #items == 0 then
+        add(ansi_fg(GRAY) .. "  (セッションなし)" .. RESET)
+    end
+
+    -- ワークスペースが複数あるときだけワークスペース名を出す
+    local workspaces = {}
+    for _, it in ipairs(items) do workspaces[it.workspace] = true end
+    local first_ws = next(workspaces)
+    local multi_ws = first_ws ~= nil and next(workspaces, first_ws) ~= nil
+
+    for _, it in ipairs(items) do
+        local st = STATE[it.state]
+        local t = elapsed(it.since, now)
+        add(" " .. ansi_fg(st.color) .. st.icon .. " " .. st.label .. RESET
+            .. (t ~= "" and (ansi_fg(GRAY) .. " " .. t .. RESET) or ""))
+        local where = (multi_ws and (it.workspace .. ":") or "") .. "tab" .. (it.tab_index or "?")
+        local dir = wezterm.truncate_right(it.dir ~= "" and it.dir or it.name, math.max(inner - #where - 2, 4))
+        add("   " .. ansi_fg(TEXT) .. dir .. RESET .. " " .. ansi_fg(GRAY) .. where .. RESET)
+    end
+    return table.concat(lines, "\n") .. "\n"
+end
+
+local function sidebar_enabled()
+    return wezterm.GLOBAL.agent_sidebar_disabled ~= true
+end
+
+local function remember_sidebar(p)
+    local known = wezterm.GLOBAL.agent_sidebar_panes or {}
+    known[tostring(p:pane_id())] = true
+    wezterm.GLOBAL.agent_sidebar_panes = known
+end
+
+-- サイドバーペインに "q" を送って終了させる(スクリプト側が q で exit する)
+local function close_sidebar(p)
+    p:send_text("q")
+end
+
+local function each_pane(fn)
+    for _, win in ipairs(wezterm.mux.all_windows()) do
+        for _, tab in ipairs(win:tabs()) do
+            for _, p in ipairs(tab:panes()) do fn(p) end
+        end
+    end
+end
+
+-- 全サイドバーを描き直す(内容・幅が前回と同じペインは何もしない)
+local drawn = {} -- pane_id -> 前回描画したテキスト
+local function draw_sidebars(items)
+    local now = os.time()
+    each_pane(function(p)
+        if not is_sidebar(p) then return end
+        local cols = p:get_dimensions().cols
+        local text = M.render_sidebar(items, cols, now)
+        local id = p:pane_id()
+        if drawn[id] == text then return end
+        local body = text:gsub("\n", "\r\n")
+        -- 画面消去 + カーソル非表示 + 自動折り返し無効 の後に本文
+        p:inject_output("\27[?25l\27[?7l\27[H\27[2J" .. body)
+        drawn[id] = text
+    end)
+end
+
+-- アクティブタブにサイドバーが無ければ左端に差し込む/不要なら閉じる
+local function ensure_sidebar(window)
+    local tab = window:mux_window():active_tab()
+    if not tab then return end
+    local sidebars, others = {}, {}
+    for _, p in ipairs(tab:panes()) do
+        table.insert(is_sidebar(p) and sidebars or others, p)
+    end
+
+    if not sidebar_enabled() or #others == 0 then
+        for _, p in ipairs(sidebars) do close_sidebar(p) end
+        return
+    end
+    -- 重複して作られていたら1つ残して閉じる
+    for i = 2, #sidebars do close_sidebar(sidebars[i]) end
+    if #sidebars > 0 then
+        -- 幅が大きく崩れていたら(旧バージョンの split など)作り直す
+        local cols = sidebars[1]:get_dimensions().cols
+        if cols > M.SIDEBAR_COLS * 2 then close_sidebar(sidebars[1]) end
+        return
+    end
+
+    -- top_level split の size をセル数で渡すと、ペインが複数あるタブで幅が崩れるため
+    -- タブ全体の幅に対する割合で指定する
+    local tab_cols = tab:get_size().cols
+    local fraction = math.min(math.max(M.SIDEBAR_COLS / math.max(tab_cols, 1), 0.05), 0.5)
+    local active = tab:active_pane()
+    local ok, new_pane = pcall(function()
+        return active:split({
+            direction = "Left",
+            top_level = true,
+            size = fraction,
+            args = { "/bin/bash", SIDEBAR_SCRIPT },
+        })
+    end)
+    if ok and new_pane then
+        remember_sidebar(new_pane)
+        active:activate() -- フォーカスは元のペインに戻す
+    end
+end
+
+-- サイドバーの表示/非表示切り替え
+function M.toggle_sidebar()
+    return wezterm.action_callback(function(window, pane)
+        wezterm.GLOBAL.agent_sidebar_disabled = sidebar_enabled()
+        if not sidebar_enabled() then
+            each_pane(function(p) if is_sidebar(p) then close_sidebar(p) end end)
+        else
+            ensure_sidebar(window)
+            draw_sidebars(M.collect())
+        end
+    end)
+end
+
+-- 旧方式(ファイルを毎秒読むスクリプト)のサイドバーが残っていたら閉じて作り直させる
+local function migrate_sidebars()
+    if wezterm.GLOBAL.agent_sidebar_version == SIDEBAR_VERSION then return end
+    each_pane(function(p) if is_sidebar(p) then close_sidebar(p) end end)
+    wezterm.GLOBAL.agent_sidebar_panes = {}
+    wezterm.GLOBAL.agent_sidebar_version = SIDEBAR_VERSION
+end
+
+function M.setup()
+    wezterm.on("update-status", function(window, pane)
+        migrate_sidebars()
+        ensure_sidebar(window)
+        local items = M.collect()
+        draw_sidebars(items)
+
+        -- 右ステータス: キーテーブル表示 + エージェント状態のサマリ
+        local cells = {}
+        local kt = window:active_key_table()
+        if kt then
+            table.insert(cells, { Text = "TABLE: " .. kt .. "  " })
+        end
+        local count = {}
+        for _, it in ipairs(items) do
+            count[it.state] = (count[it.state] or 0) + 1
+        end
+        for _, key in ipairs({ "waiting", "done", "running", "idle", "unknown" }) do
+            if count[key] then
+                table.insert(cells, { Foreground = { Color = STATE[key].color } })
+                table.insert(cells, { Text = STATE[key].icon .. " " .. count[key] .. "  " })
+            end
+        end
+        window:set_right_status(wezterm.format(cells))
+        -- 一覧は左サイドバーに出すので、無効化しているときだけタブバー左に表示
+        window:set_left_status(sidebar_enabled() and "" or M.left_status())
+    end)
+
+    wezterm.on("user-var-changed", function(window, pane, name, value)
+        if name ~= "agent_state" then return end
+        -- hooks から状態が届いたら即座に描き直す
+        invalidate()
+        draw_sidebars(M.collect())
+
+        -- 裏のペインが入力待ち/完了になったら通知
+        local state = parse_state(value)
+        if state ~= "waiting" and state ~= "done" then return end
+        local active = window:active_pane()
+        if window:is_focused() and active and active:pane_id() == pane:pane_id() then return end
+        window:toast_notification(
+            "Agent: " .. STATE[state].label,
+            cwd_short(pane) .. " (" .. window:active_workspace() .. ")",
+            nil, 4000)
+    end)
+end
+
+return M

@@ -1,14 +1,8 @@
 local wezterm = require("wezterm")
 local act = wezterm.action
 
--- Show which key table is active in the status area
-wezterm.on("update-right-status", function(window, pane)
-    local name = window:active_key_table()
-    if name then
-        name = "TABLE: " .. name
-    end
-    window:set_right_status(name or "")
-end)
+local agents = require("agents")
+-- 右ステータス(キーテーブル表示含む)は agents.lua の update-status で描画
 
 return {
     keys = {
@@ -48,6 +42,12 @@ return {
                 end),
             }),
         },
+        -- エージェントセッション一覧
+        { key = "c",     mods = "LEADER",     action = agents.picker() },
+        -- 対応待ち(入力待ち/完了)のエージェントへジャンプ
+        { key = "n",     mods = "LEADER",     action = agents.next_attention() },
+        -- AIセッション一覧サイドバーの表示/非表示
+        { key = "b",     mods = "LEADER",     action = agents.toggle_sidebar() },
         -- コマンドパレット表示
         { key = "p",     mods = "SUPER",      action = act.ActivateCommandPalette },
         -- Tab移動

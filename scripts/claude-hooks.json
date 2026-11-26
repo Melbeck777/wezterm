@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart":     [{ "hooks": [{ "type": "command", "command": "~/ghq/github.com/Melbeck777/wezterm/scripts/agent-state.sh idle" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "~/ghq/github.com/Melbeck777/wezterm/scripts/agent-state.sh running" }] }],
+    "PostToolUse":      [{ "matcher": "*", "hooks": [{ "type": "command", "command": "~/ghq/github.com/Melbeck777/wezterm/scripts/agent-state.sh running" }] }],
+    "Notification":     [{ "hooks": [{ "type": "command", "command": "~/ghq/github.com/Melbeck777/wezterm/scripts/agent-state.sh waiting" }] }],
+    "Stop":             [{ "hooks": [{ "type": "command", "command": "~/ghq/github.com/Melbeck777/wezterm/scripts/agent-state.sh done" }] }],
+    "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "~/ghq/github.com/Melbeck777/wezterm/scripts/agent-state.sh ended" }] }]
+  }
+}
