@@ -2,8 +2,12 @@
 package.path = "./?.lua;" .. package.path
 local glyph = setmetatable({}, { __index = function(_, k) return "[" .. k .. "]" end })
 package.loaded.wezterm = {
-    home_dir = "/tmp/home", config_dir = "/tmp/cfg", executable_dir = "/tmp/bin", GLOBAL = {},
-    nerdfonts = glyph, action = setmetatable({}, { __index = function() return function() end end }),
+    home_dir = "/tmp/home",
+    config_dir = "/tmp/cfg",
+    executable_dir = "/tmp/bin",
+    GLOBAL = {},
+    nerdfonts = glyph,
+    action = setmetatable({}, { __index = function() return function() end end }),
     truncate_right = function(s, n) return s:sub(1, n) end,
     on = function() end,
 }
@@ -45,10 +49,10 @@ check("empty shows placeholder", has(out, "(セッションなし)"))
 
 local now = 10000
 local items = {
-    { state = "waiting", since = now - 120, dir = "wezterm", name = "claude", workspace = "default", tab_index = 1 },
-    { state = "done", since = now - 30, dir = "dotfiles", name = "claude", workspace = "default", tab_index = 2 },
-    { state = "running", since = now - 5, dir = "a-very-long-directory-name-here", name = "codex", workspace = "default", tab_index = 3 },
-    { state = "idle", since = now - 600, dir = "todo", name = "claude", workspace = "default", tab_index = 4 },
+    { state = "waiting", since = now - 120, dir = "wezterm",                         name = "claude", workspace = "default", tab_index = 1 },
+    { state = "done",    since = now - 30,  dir = "dotfiles",                        name = "claude", workspace = "default", tab_index = 2 },
+    { state = "running", since = now - 5,   dir = "a-very-long-directory-name-here", name = "codex",  workspace = "default", tab_index = 3 },
+    { state = "idle",    since = now - 600, dir = "todo",                            name = "claude", workspace = "default", tab_index = 4 },
 }
 out = strip(agents.render_sidebar(items, 28, now))
 check("count", has(out, "AI SESSIONS 4"))
@@ -68,8 +72,11 @@ items[2].workspace = "work"
 out = strip(agents.render_sidebar(items, 28, now))
 check("multi workspace shown", has(out, "work:tab2"))
 
-out = strip(agents.render_sidebar({ { state = "unknown", dir = "", name = "claude", workspace = "default", tab_index = 1 } }, 28))
+out = strip(agents.render_sidebar(
+{ { state = "unknown", dir = "", name = "claude", workspace = "default", tab_index = 1 } }, 28))
 check("empty dir falls back to agent name", has(out, "claude tab1"))
 
-if failed > 0 then print(failed .. " failed"); os.exit(1) end
+if failed > 0 then
+    print(failed .. " failed"); os.exit(1)
+end
 print("all passed")
