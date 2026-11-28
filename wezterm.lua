@@ -3,6 +3,8 @@ local config = wezterm.config_builder()
 local agents = require("agents")
 agents.setup()
 require("pane_move").setup() -- PaneSelect でサイドバーと入れ替わったら戻す(ADR 0003)
+local window_name = require("window_name")
+window_name.setup()
 
 config.automatically_reload_config = true
 local home = wezterm.home_dir
@@ -24,8 +26,8 @@ config.macos_window_background_blur = 20
 ----------------------------------------------------
 -- Tab
 ----------------------------------------------------
--- タイトルバーを非表示
-config.window_decorations = "RESIZE"
+-- ネイティブのタイトルバーを表示し、ウィンドウ名を出す(window_name.lua / ADR-0004)。タブバーはその下
+config.window_decorations = "TITLE | RESIZE"
 -- -- タブバーの表示
 -- config.show_tabs_in_tab_bar = true
 -- タブが一つの時は非表示
@@ -75,7 +77,7 @@ wezterm.on("format-tab-title", function(tab, tabs, panes, config, hover, max_wid
     -- エージェントの状態バッジ
     local badge = agents.tab_badge(tab.active_pane)
     local badge_text = badge and (" " .. badge.icon) or ""
-    local title = "   " .. wezterm.truncate_right(tab.active_pane.title, max_width - 1 - #badge_text) .. "   "
+    local title = "   " .. wezterm.truncate_right(window_name.tab_label(tab.tab_title, tab.active_pane.title), max_width - 1 - #badge_text) .. "   "
     return {
         { Background = { Color = edge_background } },
         { Foreground = { Color = edge_foreground } },

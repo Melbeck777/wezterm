@@ -59,6 +59,11 @@ check("Super+t は新規タブのまま", find(kb.keys, "t", "SUPER").action.nam
 check("Super+c はコピーのまま", find(kb.keys, "c", "SUPER").action.name == "CopyTo")
 check("LEADER+h は pane 移動のまま", find(kb.keys, "h", "LEADER").action.name == "ActivatePaneDirection")
 
+-- ウィンドウ名(ADR 0004)
+local wn = find(kb.keys, ",", "LEADER")
+check("LEADER+, はウィンドウ名の入力(PromptInputLine)", wn and wn.action.name == "PromptInputLine")
+check("LEADER+$ はワークスペース名変更のまま", find(kb.keys, "$", "LEADER").action.name == "PromptInputLine")
+
 if failed > 0 then
     print(failed .. " failed")
     os.exit(1)

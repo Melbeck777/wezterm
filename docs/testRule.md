@@ -6,6 +6,7 @@
 luajit tests/agents_spec.lua
 luajit tests/pane_move_spec.lua
 luajit tests/keybinds_spec.lua
+luajit tests/window_name_spec.lua
 # 設定がエラーなく読み込めるか(再読み込みでエラーが出ないことの代替確認)
 wezterm --config-file wezterm.lua show-keys --lua > /dev/null
 ```
@@ -26,3 +27,7 @@ busted / luacheck / stylua は使っていない(未導入)。シェルスクリ
 
 - 実際の pane の移動やキー入力は GUI が必要なので、`wezterm cli spawn --new-window` で作ったテスト用ウィンドウで
   確認し、終わったら `wezterm cli kill-pane` で閉じる。ユーザが使っている pane には触らない。
+- worktree の設定を取り込み前に目で見るときは、別プロセスで開く:
+  `wezterm --config-file <dir>/wezterm.lua start --always-new-process`。`<dir>/wezterm.lua` は package.path の先頭に worktree を足して
+  worktree の wezterm.lua を dofile するラッパーにし、**同じ `<dir>` に `scripts -> <worktree>/scripts` の symlink を置く**
+  (`wezterm.config_dir` が `<dir>` になり、サイドバーのスクリプトが見つからないとサイドバー pane が作られては消えて点滅する)。

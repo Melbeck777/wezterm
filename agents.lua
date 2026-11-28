@@ -438,8 +438,8 @@ function M.setup()
             end
         end
         window:set_right_status(wezterm.format(cells))
-        -- 一覧は左サイドバーに出すので、無効化しているときだけタブバー左に表示
-        window:set_left_status(sidebar_enabled() and "" or M.left_status())
+        -- タブバー左: フルスクリーン中はウィンドウ名(window_name.lua)、続けてサイドバー無効時だけエージェント一覧
+        window:set_left_status(require("window_name").left_status(window) .. (sidebar_enabled() and "" or M.left_status()))
     end)
 
     -- フルスクリーン切り替えなどでウィンドウのサイズが変わったら、全サイドバーを描き直す

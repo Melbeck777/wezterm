@@ -10,6 +10,7 @@ WezTerm の設定リポジトリ。`~/.config/wezterm` はこのリポジトリ�
 | `wezterm.lua` | エントリポイント。見た目(フォント・色・タブ)、LEADER(Cmd+q)、各モジュールの `setup()` 呼び出し |
 | `keybinds.lua` | キー割り当て(`keys`)とキーテーブル(`key_tables`)。動作の中身は各モジュールの関数を呼ぶだけにする |
 | `agents.lua` | AI エージェントセッションの状態管理・一覧(ピッカー / 右ステータス / 左サイドバー)。ADR 0001・0002 |
+| `window_name.lua` | ウィンドウ名。`format-window-title` でネイティブのタイトルバーに表示、LEADER+, で変更、タブにタブ名を出す判定。ADR 0004 |
 | `pane_move.lua` | pane の入れ替え・別タブ / ウィンドウへの移動。サイドバーは固定。ADR 0003 |
 | `scripts/agent-sidebar.sh` | サイドバー pane で動くプロセス(入力待ちのみ。描画は agents.lua) |
 | `scripts/agent-state.sh` | Claude Code hooks から呼ばれ、OSC 1337 で pane に状態を通知する |
@@ -22,8 +23,9 @@ WezTerm の設定リポジトリ。`~/.config/wezterm` はこのリポジトリ�
 
 ```
 wezterm.lua ──require──> agents.lua      (setup: update-status / window-resized / user-var-changed)
-     │       └─require──> pane_move.lua  (setup: update-status でサイドバーの位置を見張る)
-     └─require──> keybinds.lua ──> agents.lua / pane_move.lua の関数をキーに割り当てる
+     │       ├─require──> pane_move.lua  (setup: update-status でサイドバーの位置を見張る)
+     │       └─require──> window_name.lua (setup: format-window-title。format-tab-title から tab_label も使う)
+     └─require──> keybinds.lua ──> agents.lua / pane_move.lua / window_name.lua の関数をキーに割り当てる
 pane_move.lua ──background_child_process──> scripts/pane-move.sh ──> wezterm cli
 pane_move.lua ──> agents.is_sidebar()(サイドバーを入れ替えの対象から外す)
 ```
@@ -31,4 +33,7 @@ pane_move.lua ──> agents.is_sidebar()(サイドバーを入れ替えの対�
 ## イベント
 
 - `update-status` は agents.lua と pane_move.lua の両方が登録している(登録順に両方呼ばれる)。
+- left status(タブバー左端)は agents.lua の `update-status` だけが `set_left_status` で設定し、`window_name.left_status(window)`(フルスクリーン中だけウィンドウ名、通常時は空)を先頭に連結する。2 か所で set すると後勝ちになるため。
 - 移動処理は GUI スレッドを止めないよう、`wezterm.background_child_process` でシェルスクリプトに任せる。
+- `format-window-title` は window_name.lua だけが登録する。表示名は「明示名 → 最初のタブ名 → ワークスペース名 → "wezterm"」(ADR 0004)。
+- タイトルバーは `window_decorations = "TITLE | RESIZE"` のネイティブ表示で、タブバーはその下に出る。

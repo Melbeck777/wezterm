@@ -6,6 +6,7 @@ WezTerm の設定。`~/.config/wezterm` をこのリポジトリへの symlink �
 - LEADER は **Cmd+q**(押して離してから次のキー。2 秒で解除)。デフォルトのキー割り当ては無効化している。
 - 左端に AI セッション一覧のサイドバーが常に出る(LEADER b で表示 / 非表示)。
 - 選択中でない pane は少し暗く表示される。
+- 一番上の macOS タイトルバーにウィンドウ名、その下にタブバー(ADR 0004)。
 
 ## キー一覧
 
@@ -41,6 +42,7 @@ pane の入れ替え・移動について(ADR 0003):
 | LEADER { / LEADER } | タブを左 / 右へ移動 |
 | LEADER w | ワークスペースの切り替え |
 | LEADER $ / LEADER Shift+w | ワークスペースの名前変更 / 新規作成 |
+| LEADER , | ウィンドウ名の変更(タイトルバーに表示。空で Enter なら既定に戻す。下の「ウィンドウ名」) |
 | Alt+Enter | フルスクリーン切り替え |
 
 ### AI セッション
@@ -61,10 +63,30 @@ pane の入れ替え・移動について(ADR 0003):
 | Ctrl+Shift+r | 設定の再読み込み |
 | Ctrl++ / Ctrl+- / Ctrl+0 | フォントサイズ拡大 / 縮小 / リセット |
 
+## ウィンドウ名
+
+ウィンドウごとに名前を付け、macOS のネイティブのタイトルバーに表示する（タブバーはその下）。実装は `window_name.lua`、判断の記録は `docs/adr/0004-window-name-in-native-titlebar.md`。
+
+- **表示場所**: タイトルバー（`window_decorations = "TITLE | RESIZE"`）。出すのは名前だけ
+- **フルスクリーン中**: タイトルバーが隠れるので、タブバーの左端にも同じ名前を `名前 │` の形で出す（通常時は出さない）
+- **表示名の決まり方**（上から順に、最初にあるものを使う。空・空白だけは「ない」扱い）
+  1. ウィンドウに明示した名前
+  2. 最初のタブのタブ名（orchestrator が `set-tab-title` で付けるタスク ID）
+  3. ワークスペース名
+  4. どれもなければ `wezterm`
+- **名前の変更**: `LEADER` + `,` で入力プロンプトを開く
+  - 名前を入れて Enter: その名前にする（前後の空白は削る）
+  - 空のまま Enter: 名前を消して既定の表示（上の 2 → 3）に戻す
+  - Esc: 変更しない
+- **外から名前を出す**: `wezterm cli set-tab-title "名前"`（最初のタブのタブ名として 2 の位置で出る）。`wezterm cli set-window-title` は pane のタイトル出力（OSC 2）ですぐ上書きされるので使わない
+- 名前は GUI プロセスのメモリ上だけ（`wezterm.GLOBAL`）。設定の再読み込みでは残り、WezTerm を再起動すると消える
+
+タブバーの各タブには、タブ名があればタブ名、なければ pane のタイトルを出す。
+
 ## テスト
 
 ```sh
-luajit tests/agents_spec.lua && luajit tests/pane_move_spec.lua && luajit tests/keybinds_spec.lua
+luajit tests/agents_spec.lua && luajit tests/pane_move_spec.lua && luajit tests/keybinds_spec.lua && luajit tests/window_name_spec.lua
 wezterm --config-file wezterm.lua show-keys --lua > /dev/null   # 設定の読み込み確認
 ```
 
