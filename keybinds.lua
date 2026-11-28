@@ -2,6 +2,7 @@ local wezterm = require("wezterm")
 local act = wezterm.action
 
 local agents = require("agents")
+local pane_move = require("pane_move")
 -- 右ステータス(キーテーブル表示含む)は agents.lua の update-status で描画
 
 return {
@@ -88,6 +89,14 @@ return {
         { key = "[",     mods = "CTRL|SHIFT", action = act.PaneSelect },
         -- 選択中のPaneのみ表示
         { key = "z",     mods = "LEADER",     action = act.TogglePaneZoomState },
+        -- Pane入れ替え Super + hjkl(隣と位置・大きさを交換) / Super + s(ラベルで選んで交換)
+        { key = "h",     mods = "SUPER",      action = pane_move.swap_direction("Left") },
+        { key = "j",     mods = "SUPER",      action = pane_move.swap_direction("Down") },
+        { key = "k",     mods = "SUPER",      action = pane_move.swap_direction("Up") },
+        { key = "l",     mods = "SUPER",      action = pane_move.swap_direction("Right") },
+        { key = "s",     mods = "SUPER",      action = pane_move.swap_select },
+        -- Paneを別タブ/別ウィンドウへ移す Super + m → t / w
+        { key = "m",     mods = "SUPER",      action = act.ActivateKeyTable({ name = "move_pane", one_shot = true, timeout_milliseconds = 2000 }) },
 
         -- フォントサイズ切替
         { key = "+",     mods = "CTRL",       action = act.IncreaseFontSize },
@@ -136,6 +145,12 @@ return {
             { key = "l", action = act.ActivatePaneDirection("Right") },
             { key = "k", action = act.ActivatePaneDirection("Up") },
             { key = "j", action = act.ActivatePaneDirection("Down") },
+        },
+        -- Paneの移動先 Super + m
+        move_pane = {
+            { key = "t",      action = pane_move.move_to_tab() },
+            { key = "w",      action = pane_move.move_to_window() },
+            { key = "Escape", action = "PopKeyTable" },
         },
         -- copyモード leader + [
         copy_mode = {

@@ -1,0 +1,230 @@
+-- pane の配置変更(ADR 0003)
+--   Super+h/j/k/l : 隣の pane と位置・大きさを入れ替える(フォーカスは自分について行く)
+--   Super+s       : PaneSelect のラベルで選んだ pane と入れ替える
+--   Super+m → t/w : 一覧から選んだタブ / ウィンドウへ移す(新しいタブ / ウィンドウも可)
+-- 左端の AI セッション一覧サイドバー(agents.lua)は固定し、入れ替えの対象にしない。
+-- 実際の移動は scripts/pane-move.sh(wezterm cli)が行う。ここでは相手の決定だけをする。
+local wezterm = require("wezterm")
+local act = wezterm.action
+
+local agents = require("agents")
+
+local M = {}
+
+local SCRIPT = wezterm.config_dir .. "/scripts/pane-move.sh"
+local WEZTERM_BIN = wezterm.executable_dir .. "/wezterm"
+local REVERT_GUARD_SEC = 3 -- サイドバーを戻す処理を重ねて走らせないための間隔
+
+-- ===== 純粋関数(tests/pane_move_spec.lua でテスト) =====
+
+-- 区間 [a1, a1+al) と [b1, b1+bl) の重なり幅
+local function overlap(a1, al, b1, bl)
+    return math.max(0, math.min(a1 + al, b1 + bl) - math.max(a1, b1))
+end
+
+-- dir 方向の隣の pane を返す。サイドバーしか無い・端にいるときは nil
+--   infos: { { id, left, top, width, height, sidebar } ... }(セル単位)
+--   dir  : "Left" | "Right" | "Up" | "Down"
+function M.neighbor(infos, active_id, dir)
+    local me
+    for _, p in ipairs(infos) do
+        if p.id == active_id then me = p end
+    end
+    if not me then return nil end
+
+    local best, best_gap, best_ov
+    for _, p in ipairs(infos) do
+        if p.id ~= me.id then
+            local gap, ov -- gap: 自分の辺からの距離(小さいほど近い)、ov: 辺の重なり
+            if dir == "Left" and p.left + p.width <= me.left then
+                gap, ov = me.left - (p.left + p.width), overlap(me.top, me.height, p.top, p.height)
+            elseif dir == "Right" and p.left >= me.left + me.width then
+                gap, ov = p.left - (me.left + me.width), overlap(me.top, me.height, p.top, p.height)
+            elseif dir == "Up" and p.top + p.height <= me.top then
+                gap, ov = me.top - (p.top + p.height), overlap(me.left, me.width, p.left, p.width)
+            elseif dir == "Down" and p.top >= me.top + me.height then
+                gap, ov = p.top - (me.top + me.height), overlap(me.left, me.width, p.left, p.width)
+            end
+            if gap and ov > 0 then
+                if not best or gap < best_gap or (gap == best_gap and ov > best_ov) then
+                    best, best_gap, best_ov = p, gap, ov
+                end
+            end
+        end
+    end
+    if not best or best.sidebar then return nil end
+    return best.id
+end
+
+-- サイドバーが左端以外に動いていたら { sidebar = id, occupant = 左端にいる pane の id } を返す
+function M.misplaced_sidebar(infos)
+    local sidebar, occupant
+    for _, p in ipairs(infos) do
+        if p.sidebar then
+            sidebar = sidebar or p
+        elseif p.left == 0 and p.top == 0 then
+            occupant = p
+        end
+    end
+    if not sidebar or sidebar.left == 0 or not occupant then return nil end
+    return { sidebar = sidebar.id, occupant = occupant.id }
+end
+
+-- 移動先の一覧(InputSelector の choices)。id は "tab:<tab_id>" / "window:<window_id>" / "new"
+--   targets: { { id, label } ... }(呼び出し側で現在のタブ / ウィンドウを除いたもの)
+function M.choices(targets, new_label)
+    local list = {}
+    for _, t in ipairs(targets) do
+        table.insert(list, { id = t.id, label = t.label })
+    end
+    table.insert(list, { id = "new", label = new_label })
+    return list
+end
+
+-- ===== WezTerm との接点 =====
+
+local function infos_of(tab)
+    local list = {}
+    for _, i in ipairs(tab:panes_with_info()) do
+        table.insert(list, {
+            id = i.pane:pane_id(),
+            left = i.left,
+            top = i.top,
+            width = i.width,
+            height = i.height,
+            sidebar = agents.is_sidebar(i.pane),
+        })
+    end
+    return list
+end
+
+local function run(op, a, b)
+    wezterm.background_child_process({ "/bin/sh", SCRIPT, WEZTERM_BIN, op, tostring(a), tostring(b) })
+end
+
+-- 移動先タブに差し込む相手: アクティブな pane(サイドバーなら他の pane)
+local function landing_pane(tab)
+    local active = tab:active_pane()
+    if active and not agents.is_sidebar(active) then return active end
+    for _, p in ipairs(tab:panes()) do
+        if not agents.is_sidebar(p) then return p end
+    end
+    return nil
+end
+
+local function tab_title(tab)
+    local title = tab:get_title()
+    if title == "" then
+        local p = tab:active_pane()
+        title = p and p:get_title() or ""
+    end
+    return title
+end
+
+-- Super+h/j/k/l
+function M.swap_direction(dir)
+    return wezterm.action_callback(function(window, pane)
+        if agents.is_sidebar(pane) then return end
+        local tab = pane:tab()
+        if not tab then return end
+        local target = M.neighbor(infos_of(tab), pane:pane_id(), dir)
+        if target then run("swap", pane:pane_id(), target) end
+    end)
+end
+
+-- Super+s(サイドバーを選んでしまった場合は update-status で戻す)
+M.swap_select = act.PaneSelect({ mode = "SwapWithActive" })
+
+-- Super+m → t
+function M.move_to_tab()
+    return wezterm.action_callback(function(window, pane)
+        if agents.is_sidebar(pane) then return end
+        local current = pane:tab()
+        local targets = {}
+        for i, t in ipairs(window:mux_window():tabs()) do
+            if t:tab_id() ~= current:tab_id() and landing_pane(t) then
+                table.insert(targets, { id = "tab:" .. t:tab_id(), label = "tab" .. i .. ": " .. tab_title(t) })
+            end
+        end
+        window:perform_action(act.InputSelector({
+            title = "pane の移動先タブ",
+            choices = M.choices(targets, "+ 新しいタブ"),
+            action = wezterm.action_callback(function(_, _, id)
+                if not id then return end
+                if id == "new" then
+                    local tab = pane:move_to_new_tab()
+                    tab:activate()
+                    pane:activate()
+                    return
+                end
+                local tab_id = tonumber(id:match("^tab:(%d+)$"))
+                for _, t in ipairs(window:mux_window():tabs()) do
+                    if t:tab_id() == tab_id then
+                        local dest = landing_pane(t)
+                        if dest then run("into", pane:pane_id(), dest:pane_id()) end
+                    end
+                end
+            end),
+        }), pane)
+    end)
+end
+
+-- Super+m → w
+function M.move_to_window()
+    return wezterm.action_callback(function(window, pane)
+        if agents.is_sidebar(pane) then return end
+        local current = window:mux_window():window_id()
+        local targets, dests = {}, {}
+        for _, w in ipairs(wezterm.mux.all_windows()) do
+            local tab = w:active_tab()
+            local dest = tab and landing_pane(tab)
+            if w:window_id() ~= current and dest then
+                local key = "window:" .. w:window_id()
+                dests[key] = dest
+                table.insert(targets, {
+                    id = key,
+                    label = "window" .. w:window_id() .. " [" .. w:get_workspace() .. "]: " .. tab_title(tab),
+                })
+            end
+        end
+        window:perform_action(act.InputSelector({
+            title = "pane の移動先ウィンドウ",
+            choices = M.choices(targets, "+ 新しいウィンドウ"),
+            action = wezterm.action_callback(function(_, _, id)
+                if not id then return end
+                if id == "new" then
+                    local _, new_window = pane:move_to_new_window()
+                    local gui = new_window and new_window:gui_window()
+                    if gui then gui:focus() end
+                    return
+                end
+                local dest = dests[id]
+                if dest then
+                    run("into", pane:pane_id(), dest:pane_id())
+                    local gui = dest:window() and dest:window():gui_window()
+                    if gui then gui:focus() end
+                end
+            end),
+        }), pane)
+    end)
+end
+
+-- PaneSelect でサイドバーと入れ替わってしまったら元に戻す
+local function revert_sidebar(window)
+    local tab = window:mux_window():active_tab()
+    if not tab then return end
+    local m = M.misplaced_sidebar(infos_of(tab))
+    if not m then return end
+    local now = os.time()
+    if (wezterm.GLOBAL.pane_move_revert_at or 0) + REVERT_GUARD_SEC > now then return end
+    wezterm.GLOBAL.pane_move_revert_at = now
+    run("swap", m.occupant, m.sidebar)
+end
+
+function M.setup()
+    wezterm.on("update-status", function(window, pane)
+        revert_sidebar(window)
+    end)
+end
+
+return M
