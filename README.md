@@ -77,8 +77,8 @@ pane の入れ替え・移動について(ADR 0003):
   - 名前を入れて Enter: その名前にする（前後の空白は削る）
   - 空のまま Enter: 名前を消して既定の表示（上の 2 → 3）に戻す
   - Esc: 変更しない
-- **外から変える**: `wezterm cli set-window-title "名前"`（対象を指定するなら `--window-id <ID>`）
-- 名前はメモリ上だけ。WezTerm を再起動すると消える
+- **外から名前を出す**: `wezterm cli set-tab-title "名前"`（最初のタブのタブ名として 2 の位置で出る）。`wezterm cli set-window-title` は pane のタイトル出力（OSC 2）ですぐ上書きされるので使わない
+- 名前は GUI プロセスのメモリ上だけ（`wezterm.GLOBAL`）。設定の再読み込みでは残り、WezTerm を再起動すると消える
 
 タブバーの各タブには、タブ名があればタブ名、なければ pane のタイトルを出す。
 

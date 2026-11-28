@@ -18,11 +18,14 @@ WezTerm は安定版 20240203 に固定（nightly は使わない）。
 
 ## Decision
 - **名前は window に付け、`window_decorations = "TITLE | RESIZE"` で戻したネイティブのタイトルバーに表示する。タブバーはその下。**
-- 名前の保持は `MuxWindow:set_title()`（`wezterm cli set-window-title` からも変更可）。
+- 明示した名前は `wezterm.GLOBAL.window_names[window_id]` に持つ。`MuxWindow` のタイトル（`set_title` / `wezterm cli set-window-title`）は、
+  どの pane が OSC 2 でタイトルを出しても上書きされるため、名前の保持には使わない（タイトル変更通知を再描画のきっかけにだけ使う）。
+  外から名前を出したいときは `wezterm cli set-tab-title`（最初のタブ名として出る）を使う。
 - 名前を明示していないウィンドウは、タスク名（orchestrator が spawn 時に付ける最初のタブのタブ名）を既定の名前として出す。
 - 任意の名前は LEADER + キーの入力プロンプトで付ける（別プロジェクトを開いたときなど例外的な場合用）。
 
 ## Consequences
 - タイトルバーは macOS 標準の見た目（不透明・システム色）になり、背景透過/ぼかしはかからない。縦に 1 段ぶん狭くなる。
 - 表示文字列の組み立ては 1 つの関数にまとめ、見た目が合わなければ (b) へ差し替えられるようにする。
-- 名前はメモリ上のみで、WezTerm を再起動すると消える（セッション復元はしていないため）。
+- 名前は GUI プロセスのメモリ上のみ。設定の再読み込みでは残り、WezTerm を再起動すると消える（セッション復元はしていないため）。
+- 2026-11-28 追記: 当初は `MuxWindow:set_title()` に保持する案だったが、目視確認で名前がすぐ消える不具合が出て、上記の理由で GLOBAL に変更した。

@@ -1,21 +1,19 @@
--- luajit tests/window_name_spec.lua で実行する(wezterm モジュールはスタブ)
+-- luajit tests/window_name_spec.lua で実行する(wezterm モジュールは tests/stub.lua のスタブ)
 package.path = "./?.lua;" .. package.path
+local wezterm = dofile("tests/stub.lua")
 local handlers = {}
 local mux_windows = {}
 local active_workspace = "default"
-package.loaded.wezterm = {
-    action = setmetatable({}, { __index = function(_, k) return function(arg) return { k, arg } end end }),
-    action_callback = function(f) return f end,
-    on = function(name, f) handlers[name] = f end,
-    mux = {
-        get_window = function(id)
-            local w = mux_windows[id]
-            if not w then error("no window " .. tostring(id)) end
-            return w
-        end,
-        get_active_workspace = function() return active_workspace end,
-    },
+wezterm.on = function(name, f) handlers[name] = f end
+wezterm.mux = {
+    get_window = function(id)
+        local w = mux_windows[id]
+        if not w then error("no window " .. tostring(id)) end
+        return w
+    end,
+    get_active_workspace = function() return active_workspace end,
 }
+package.loaded.wezterm = wezterm
 local wn = require("window_name")
 
 local failed = 0
@@ -24,12 +22,12 @@ local function check(name, cond)
     if not cond then failed = failed + 1 end
 end
 
--- resolve: 優先順 ウィンドウ名 -> 最初のタブ名 -> ワークスペース名
-check("resolve window title first", wn.resolve("my window", "task-1", "default") == "my window")
+-- resolve: 優先順 明示名 -> 最初のタブ名 -> ワークスペース名
+check("resolve explicit name first", wn.resolve("my window", "task-1", "default") == "my window")
 check("resolve first tab title second", wn.resolve(nil, "task-1", "default") == "task-1")
 check("resolve workspace third", wn.resolve(nil, nil, "default") == "default")
-check("resolve empty window title skipped", wn.resolve("", "task-1", "default") == "task-1")
-check("resolve blank window title skipped", wn.resolve("   ", "task-1", "default") == "task-1")
+check("resolve empty explicit skipped", wn.resolve("", "task-1", "default") == "task-1")
+check("resolve blank explicit skipped", wn.resolve("   ", "task-1", "default") == "task-1")
 check("resolve empty tab title skipped", wn.resolve(nil, "", "default") == "default")
 check("resolve blank tab title skipped", wn.resolve("", " \t ", "default") == "default")
 check("resolve trims value", wn.resolve("  my window  ", nil, nil) == "my window")
@@ -50,39 +48,73 @@ check("normalize blank -> empty", wn.normalize_input("  ") == "")
 check("normalize trims", wn.normalize_input("  foo  ") == "foo")
 check("normalize keeps inner spaces", wn.normalize_input(" a b ") == "a b")
 
+-- set_name / get_name: キーは tostring(window_id)、"" で削除
+local store = {}
+wn.set_name(store, 3, "foo")
+check("set_name stores by string key", store["3"] == "foo")
+check("get_name reads by number id", wn.get_name(store, 3) == "foo")
+check("get_name reads by string id", wn.get_name(store, "3") == "foo")
+wn.set_name(store, 3, "bar")
+check("set_name overwrites", wn.get_name(store, 3) == "bar")
+wn.set_name(store, 4, "other")
+wn.set_name(store, 3, "")
+check("set_name empty deletes", store["3"] == nil and wn.get_name(store, 3) == nil)
+check("set_name empty keeps other windows", wn.get_name(store, 4) == "other")
+check("get_name missing -> nil", wn.get_name(store, 99) == nil)
+check("get_name nil store -> nil", wn.get_name(nil, 1) == nil)
+
 -- setup: format-window-title ハンドラ
 wn.setup()
 local h = handlers["format-window-title"]
 check("setup registers format-window-title", type(h) == "function")
-local function mw(title, ws)
-    return {
-        get_title = function() return title end,
-        get_workspace = function() return ws end,
-    }
+local function mw(id, title, ws)
+    local w = { title = title }
+    w.window_id = function() return id end
+    w.get_title = function() return w.title end
+    w.get_workspace = function() return ws end
+    w.set_title = function(self, v) self.title = v end
+    return w
 end
-mux_windows[1] = mw("", "ws1")
-check("handler uses tab.window_title", h({ window_id = 1, window_title = "named" }, nil, { { tab_title = "t" } }) == "named")
-mux_windows[1] = mw("from mux", "ws1")
-check("handler falls back to mux get_title", h({ window_id = 1 }, nil, { { tab_title = "t" } }) == "from mux")
-mux_windows[1] = mw("", "ws1")
+mux_windows[1] = mw(1, "agents", "ws1")
+wezterm.GLOBAL.window_names = nil
+check("handler works without GLOBAL.window_names", h({ window_id = 1, window_title = "agents" }, nil, { { tab_title = "task-1" } }) == "task-1")
+wezterm.GLOBAL.window_names = {}
+check("handler ignores tab.window_title (tab title)", h({ window_id = 1, window_title = "agents" }, nil, { { tab_title = "task-1" } }) == "task-1")
+check("handler ignores tab.window_title (workspace)", h({ window_id = 1, window_title = "agents" }, nil, { { tab_title = "" } }) == "ws1")
+wezterm.GLOBAL.window_names["1"] = "named"
+check("handler uses GLOBAL explicit name", h({ window_id = 1, window_title = "agents" }, nil, { { tab_title = "task-1" } }) == "named")
+check("handler GLOBAL is per window", h({ window_id = 2, window_title = "agents" }, nil, { { tab_title = "task-2" } }) == "task-2")
+wezterm.GLOBAL.window_names = {}
 check("handler uses first tab title", h({ window_id = 1 }, nil, { { tab_title = "task-1" }, { tab_title = "x" } }) == "task-1")
-check("handler uses workspace", h({ window_id = 1 }, nil, { { tab_title = "" } }) == "ws1")
 active_workspace = "active-ws"
 check("handler get_window error -> active workspace", h({ window_id = 99 }, nil, { { tab_title = "" } }) == "active-ws")
 active_workspace = ""
-check("handler nothing -> wezterm", h({ window_id = 99 }, nil, {}) == "wezterm")
+check("handler nothing -> wezterm", h({ window_id = 99, window_title = "agents" }, nil, {}) == "wezterm")
 
--- rename_action: PromptInputLine と callback
+-- rename_action: PromptInputLine と callback(GLOBAL を更新し、再描画用に set_title も呼ぶ)
 local a = wn.rename_action()
-check("rename_action is PromptInputLine", a[1] == "PromptInputLine")
-local set_to = "untouched"
-local window = { mux_window = function() return { set_title = function(_, v) set_to = v end } end }
-a[2].action(window, nil, nil)
-check("rename Esc -> no change", set_to == "untouched")
-a[2].action(window, nil, "  foo  ")
-check("rename sets trimmed title", set_to == "foo")
-a[2].action(window, nil, "   ")
-check("rename blank -> reset to empty", set_to == "")
+check("rename_action is PromptInputLine", a.name == "PromptInputLine")
+check("rename_action description", a.args.description == "(wezterm) Set window name (empty = reset):")
+local cb = a.args.action.fn
+local m5 = mw(5, "agents", "ws5")
+local set_calls = 0
+local orig_set = m5.set_title
+m5.set_title = function(self, v) set_calls = set_calls + 1; orig_set(self, v) end
+local window = { mux_window = function() return m5 end }
+wezterm.GLOBAL.window_names = nil
+cb(window, nil, nil)
+check("rename Esc -> no GLOBAL change", wezterm.GLOBAL.window_names == nil or wezterm.GLOBAL.window_names["5"] == nil)
+check("rename Esc -> no set_title", set_calls == 0)
+cb(window, nil, "  foo  ")
+check("rename stores trimmed name in GLOBAL", wezterm.GLOBAL.window_names["5"] == "foo")
+check("rename calls set_title", set_calls == 1 and m5.title == "foo")
+mux_windows[5] = m5
+m5.title = "zsh" -- pane の OSC 2 で MuxWindow のタイトルが上書きされても
+check("name survives OSC 2 overwrite", h({ window_id = 5, window_title = "zsh" }, nil, { { tab_title = "task-5" } }) == "foo")
+cb(window, nil, "   ")
+check("rename blank -> deletes GLOBAL name", wezterm.GLOBAL.window_names["5"] == nil)
+check("rename blank -> set_title called", set_calls == 2 and m5.title == "")
+check("after reset handler falls back to tab title", h({ window_id = 5, window_title = "zsh" }, nil, { { tab_title = "task-5" } }) == "task-5")
 
 if failed > 0 then
     print(failed .. " failed"); os.exit(1)
