@@ -2,6 +2,7 @@ local wezterm = require("wezterm")
 local config = wezterm.config_builder()
 local agents = require("agents")
 agents.setup()
+require("pane_move").setup() -- PaneSelect でサイドバーと入れ替わったら戻す(ADR 0003)
 
 config.automatically_reload_config = true
 local home = wezterm.home_dir
@@ -16,6 +17,8 @@ config.font = wezterm.font_with_fallback {
 config.font_size = 10.5
 config.use_ime = true
 config.window_background_opacity = 0.75
+-- 選択中でない pane を暗くして、どの pane を選んでいるか分かるようにする(pane 入れ替え時の目印)
+config.inactive_pane_hsb = { saturation = 0.8, brightness = 0.6 }
 config.macos_window_background_blur = 20
 
 ----------------------------------------------------

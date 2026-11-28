@@ -97,6 +97,7 @@ local function is_sidebar(p)
     local known = wezterm.GLOBAL.agent_sidebar_panes or {}
     return known[tostring(p:pane_id())] == true or p:get_user_vars().agent_sidebar ~= nil
 end
+M.is_sidebar = is_sidebar -- pane_move.lua でサイドバーを入れ替え対象から外すために使う
 
 -- プロセス確認の結果キャッシュ: pane_id -> { name, dir, at }
 local sweep = {}
