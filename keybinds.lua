@@ -25,6 +25,8 @@ return {
                 end),
             }),
         },
+        -- ウィンドウ名の変更(タイトルバーに表示。空のまま Enter で既定の名前に戻す)
+        { key = ",", mods = "LEADER", action = require("window_name").rename_action() },
         {
             key = "W",
             mods = "LEADER|SHIFT",
