@@ -13,6 +13,16 @@ wezterm.mux = {
     end,
     get_active_workspace = function() return active_workspace end,
 }
+-- wezterm.format: Text だけをつなぎ、色の指定は "<fg=色>" として残す(検証用)
+wezterm.format = function(cells)
+    local out = {}
+    for _, c in ipairs(cells) do
+        if type(c) == "table" and c.Text then table.insert(out, c.Text)
+        elseif type(c) == "table" and c.Foreground then table.insert(out, "<fg=" .. c.Foreground.Color .. ">")
+        elseif c == "ResetAttributes" then table.insert(out, "<reset>") end
+    end
+    return table.concat(out)
+end
 package.loaded.wezterm = wezterm
 local wn = require("window_name")
 
@@ -115,6 +125,48 @@ cb(window, nil, "   ")
 check("rename blank -> deletes GLOBAL name", wezterm.GLOBAL.window_names["5"] == nil)
 check("rename blank -> set_title called", set_calls == 2 and m5.title == "")
 check("after reset handler falls back to tab title", h({ window_id = 5, window_title = "zsh" }, nil, { { tab_title = "task-5" } }) == "task-5")
+
+-- status_label: フルスクリーン時だけ " 名前 │ "
+check("status_label normal -> empty", wn.status_label("foo", false) == "")
+check("status_label nil full -> empty", wn.status_label("foo", nil) == "")
+check("status_label full screen -> name", wn.status_label("foo", true) == " foo │ ")
+
+-- display_name: タイトルバーと left status の共通の決め方
+wezterm.GLOBAL.window_names = { ["7"] = "seven" }
+check("display_name explicit", wn.display_name(7, "task-7", "ws") == "seven")
+check("display_name tab title", wn.display_name(8, "task-8", "ws") == "task-8")
+check("display_name workspace", wn.display_name(8, " ", "ws") == "ws")
+check("display_name default", wn.display_name(8, nil, nil) == "wezterm")
+wezterm.GLOBAL.window_names = nil
+check("display_name without GLOBAL", wn.display_name(7, nil, "ws") == "ws")
+
+-- left_status: GUI window(スタブ)のフルスクリーン判定で切り替わる
+local function gui(id, full, tab_title, ws, opts)
+    opts = opts or {}
+    local m = mw(id, "agents", "mux-ws")
+    m.tabs = function()
+        if opts.tabs_error then error("tabs failed") end
+        return { { get_title = function() return tab_title end } }
+    end
+    return {
+        get_dimensions = function() return { is_full_screen = full } end,
+        mux_window = function() return m end,
+        active_workspace = function() return ws end,
+    }
+end
+wezterm.GLOBAL.window_names = {}
+check("left_status normal -> empty", wn.left_status(gui(10, false, "task-10", "ws10")) == "")
+local ls = wn.left_status(gui(10, true, "task-10", "ws10"))
+check("left_status full screen shows tab title", ls:find(" task-10 │ ", 1, true) ~= nil)
+check("left_status uses grey color", ls:find("<fg=#7a8288>", 1, true) == 1)
+check("left_status resets attributes", ls:sub(-7) == "<reset>")
+wezterm.GLOBAL.window_names["10"] = "named10"
+check("left_status uses GLOBAL explicit name", wn.left_status(gui(10, true, "task-10", "ws10")):find(" named10 │ ", 1, true) ~= nil)
+check("left_status ignores mux title", wn.left_status(gui(11, true, "", "ws11")):find(" ws11 │ ", 1, true) ~= nil)
+check("left_status tabs error -> workspace", wn.left_status(gui(11, true, "task-11", "ws11", { tabs_error = true })):find(" ws11 │ ", 1, true) ~= nil)
+check("left_status nothing -> wezterm", wn.left_status(gui(11, true, nil, nil)):find(" wezterm │ ", 1, true) ~= nil)
+check("left_status get_dimensions error -> empty", wn.left_status({ get_dimensions = function() error("x") end }) == "")
+check("left_status is_full_screen nil -> empty", wn.left_status({ get_dimensions = function() return {} end }) == "")
 
 if failed > 0 then
     print(failed .. " failed"); os.exit(1)

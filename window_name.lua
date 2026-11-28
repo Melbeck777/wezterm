@@ -6,6 +6,8 @@
 --     4. どれもなければ "wezterm"
 --   空文字・空白だけの値は「ない」扱い。名前は GUI プロセスのメモリ上だけ(設定の再読み込みでは残り、再起動で消える)
 --   MuxWindow のタイトル(tab.window_title / get_title / cli set-window-title)は pane の OSC 2 で上書きされるため使わない
+--   フルスクリーン中はタイトルバーが隠れるので、タブバー左端(left status)にも同じ名前を出す
+--   (left status は agents.lua の update-status が設定し、M.left_status(window) を先頭に連結する)
 local wezterm = require("wezterm")
 local act = wezterm.action
 
@@ -70,12 +72,42 @@ local function workspace(window_id)
     return ok and ws or nil
 end
 
+-- 表示名を決める(タイトルバーと left status の共通部分)
+--   GLOBAL の明示名 -> 最初のタブ名 -> ワークスペース名 -> "wezterm"
+function M.display_name(window_id, first_tab_title, ws)
+    local explicit = M.get_name(wezterm.GLOBAL.window_names, window_id)
+    return M.resolve(explicit, first_tab_title, ws) or DEFAULT_NAME
+end
+
 function M.setup()
     wezterm.on("format-window-title", function(tab, pane, tabs, panes, config)
         local first_tab_title = tabs and tabs[1] and tabs[1].tab_title or nil
-        local explicit = M.get_name(wezterm.GLOBAL.window_names, tab.window_id)
-        return M.resolve(explicit, first_tab_title, workspace(tab.window_id)) or DEFAULT_NAME
+        return M.display_name(tab.window_id, first_tab_title, workspace(tab.window_id))
     end)
+end
+
+-- left status に出す文字列(純粋関数)。フルスクリーンでなければ ""(タイトルバーで見えるため)
+function M.status_label(name, is_full_screen)
+    if not is_full_screen then return "" end
+    return " " .. name .. " │ "
+end
+
+local STATUS_COLOR = "#7a8288" -- agents の left status に合わせた控えめな灰色
+
+-- left status の先頭に付ける文字列(GUI window から名前を取る薄い関数)
+function M.left_status(window)
+    local ok, dims = pcall(function() return window:get_dimensions() end)
+    local full = ok and type(dims) == "table" and dims.is_full_screen == true
+    if not full then return "" end
+    local window_id, first_tab_title, ws
+    pcall(function()
+        local mw = window:mux_window()
+        window_id = mw:window_id()
+        first_tab_title = mw:tabs()[1]:get_title()
+    end)
+    pcall(function() ws = window:active_workspace() end)
+    local label = M.status_label(M.display_name(window_id, first_tab_title, ws), true)
+    return wezterm.format({ { Foreground = { Color = STATUS_COLOR } }, { Text = label }, "ResetAttributes" })
 end
 
 -- ウィンドウ名を変更するアクション(LEADER + ,)

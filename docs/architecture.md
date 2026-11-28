@@ -33,6 +33,7 @@ pane_move.lua ──> agents.is_sidebar()(サイドバーを入れ替えの対�
 ## イベント
 
 - `update-status` は agents.lua と pane_move.lua の両方が登録している(登録順に両方呼ばれる)。
+- left status(タブバー左端)は agents.lua の `update-status` だけが `set_left_status` で設定し、`window_name.left_status(window)`(フルスクリーン中だけウィンドウ名、通常時は空)を先頭に連結する。2 か所で set すると後勝ちになるため。
 - 移動処理は GUI スレッドを止めないよう、`wezterm.background_child_process` でシェルスクリプトに任せる。
 - `format-window-title` は window_name.lua だけが登録する。表示名は「明示名 → 最初のタブ名 → ワークスペース名 → "wezterm"」(ADR 0004)。
 - タイトルバーは `window_decorations = "TITLE | RESIZE"` のネイティブ表示で、タブバーはその下に出る。
