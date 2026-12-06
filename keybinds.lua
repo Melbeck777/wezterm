@@ -97,6 +97,8 @@ return {
         { key = "s",     mods = "SUPER",      action = pane_move.swap_select },
         -- Paneを別タブ/別ウィンドウへ移す Super + m → t / w
         { key = "m",     mods = "SUPER",      action = act.ActivateKeyTable({ name = "move_pane", one_shot = true, timeout_milliseconds = 2000 }) },
+        -- Pane差し込み LEADER + i → h/j/k/l、Esc で取り消し(1 回目で切り取り、相手へ移動して 2 回目で方向選択)
+        { key = "i",     mods = "LEADER",     action = pane_move.insert_key() },
 
         -- フォントサイズ切替
         { key = "+",     mods = "CTRL",       action = act.IncreaseFontSize },
@@ -151,6 +153,14 @@ return {
             { key = "t",      action = pane_move.move_to_tab() },
             { key = "w",      action = pane_move.move_to_window() },
             { key = "Escape", action = "PopKeyTable" },
+        },
+        -- Paneの差し込み先 LEADER + i(切り取り中)
+        insert_pane = {
+            { key = "h",      action = pane_move.insert_direction("Left") },
+            { key = "j",      action = pane_move.insert_direction("Down") },
+            { key = "k",      action = pane_move.insert_direction("Up") },
+            { key = "l",      action = pane_move.insert_direction("Right") },
+            { key = "Escape", action = pane_move.cancel_insert() },
         },
         -- copyモード leader + [
         copy_mode = {

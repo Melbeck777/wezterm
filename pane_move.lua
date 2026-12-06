@@ -2,6 +2,9 @@
 --   Super+h/j/k/l : 隣の pane と位置・大きさを入れ替える(フォーカスは自分について行く)
 --   Super+s       : PaneSelect のラベルで選んだ pane と入れ替える
 --   Super+m → t/w : 一覧から選んだタブ / ウィンドウへ移す(新しいタブ / ウィンドウも可)
+-- pane の差し込み(ADR 0005)
+--   LEADER+i      : 今の pane を切り取る(右ステータスに「✂ 移動待ち」)
+--   相手へ移動して LEADER+i → h/j/k/l : 相手の 左/下/上/右 に差し込む(相手を半分に割る)。Esc で切り取りを取り消す
 -- 左端の AI セッション一覧サイドバー(agents.lua)は固定し、入れ替えの対象にしない。
 -- 実際の移動は scripts/pane-move.sh(wezterm cli)が行う。ここでは相手の決定だけをする。
 local wezterm = require("wezterm")
@@ -81,6 +84,36 @@ function M.choices(targets, new_label)
     return list
 end
 
+-- 差し込む方向 → split-pane のフラグ
+local INSERT_FLAGS = { Left = "--left", Right = "--right", Up = "--top", Down = "--bottom" }
+
+function M.insert_flag(dir)
+    return INSERT_FLAGS[dir]
+end
+
+-- LEADER+i で何をするか: "ignore"(サイドバー)/ "cut"(切り取る)/ "paste_mode"(方向選択へ)
+--   cut_exists: 切り取った pane がまだあるか
+function M.insert_key_action(cut_id, cut_exists, active_is_sidebar)
+    if active_is_sidebar then return "ignore" end
+    if cut_id == nil or not cut_exists then return "cut" end
+    return "paste_mode"
+end
+
+-- 方向キーで何をするか: "none"(切り取り無し)/ "cancel"(切り取った pane が消えた)/
+--   "noop"(サイドバー・自分自身へは差し込まない。切り取りは残す)/ "insert"
+function M.paste_action(cut_id, cut_exists, active_id, active_is_sidebar)
+    if cut_id == nil then return "none" end
+    if not cut_exists then return "cancel" end
+    if active_is_sidebar or active_id == cut_id then return "noop" end
+    return "insert"
+end
+
+-- 右ステータスの先頭に出す表示
+function M.cut_label(cut_id)
+    if cut_id ~= nil then return "✂ 移動待ち  " end
+    return ""
+end
+
 -- ===== WezTerm との接点 =====
 
 local function infos_of(tab)
@@ -98,8 +131,19 @@ local function infos_of(tab)
     return list
 end
 
-local function run(op, a, b)
-    wezterm.background_child_process({ "/bin/sh", SCRIPT, WEZTERM_BIN, op, tostring(a), tostring(b) })
+local function run(op, ...)
+    local args = { "/bin/sh", SCRIPT, WEZTERM_BIN, op }
+    for _, v in ipairs({ ... }) do
+        table.insert(args, tostring(v))
+    end
+    wezterm.background_child_process(args)
+end
+
+-- 切り取った pane がまだあるか。無い id で get_pane が例外を投げる版があるため pcall で包む
+local function pane_exists(id)
+    if id == nil then return false end
+    local ok, p = pcall(wezterm.mux.get_pane, id)
+    return ok and p ~= nil
 end
 
 -- 移動先タブに差し込む相手: アクティブな pane(サイドバーなら他の pane)
@@ -207,6 +251,53 @@ function M.move_to_window()
             end),
         }), pane)
     end)
+end
+
+-- LEADER+i: 切り取り / 切り取り中なら方向選択のキーテーブルへ
+function M.insert_key()
+    return wezterm.action_callback(function(window, pane)
+        local cut = wezterm.GLOBAL.pane_move_cut
+        local action = M.insert_key_action(cut, pane_exists(cut), agents.is_sidebar(pane))
+        if action == "cut" then
+            wezterm.GLOBAL.pane_move_cut = pane:pane_id()
+        elseif action == "paste_mode" then
+            window:perform_action(act.ActivateKeyTable({ name = "insert_pane", one_shot = true, timeout_milliseconds = 3000 }), pane)
+        end
+    end)
+end
+
+-- insert_pane テーブルの h/j/k/l: 切り取った pane を今の pane の dir 側へ差し込む
+function M.insert_direction(dir)
+    return wezterm.action_callback(function(window, pane)
+        local cut = wezterm.GLOBAL.pane_move_cut
+        local action = M.paste_action(cut, pane_exists(cut), pane:pane_id(), agents.is_sidebar(pane))
+        if action == "insert" then
+            run("insert", cut, pane:pane_id(), M.insert_flag(dir))
+            wezterm.GLOBAL.pane_move_cut = nil
+        elseif action == "cancel" then
+            wezterm.GLOBAL.pane_move_cut = nil
+        end
+    end)
+end
+
+-- insert_pane テーブルの Escape: 切り取りを取り消してテーブルを抜ける
+function M.cancel_insert()
+    return wezterm.action_callback(function(window, pane)
+        wezterm.GLOBAL.pane_move_cut = nil
+        -- callback から抜けるとき one_shot のテーブルが残る版に備えて明示的に抜ける
+        window:perform_action(act.PopKeyTable, pane)
+    end)
+end
+
+-- 右ステータス用(agents.lua の update-status から毎回呼ばれる)。mux を見るだけで OS のプロセスは呼ばない
+function M.status_label()
+    local cut = wezterm.GLOBAL.pane_move_cut
+    if cut ~= nil and not pane_exists(cut) then
+        -- 切り取った pane が閉じられていたら取り消す
+        wezterm.GLOBAL.pane_move_cut = nil
+        cut = nil
+    end
+    return M.cut_label(cut)
 end
 
 -- PaneSelect でサイドバーと入れ替わってしまったら元に戻す

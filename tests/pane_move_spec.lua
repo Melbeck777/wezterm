@@ -71,6 +71,49 @@ check("候補が無くても新規だけは出る", #pm.choices({}, "+ 新しい
 -- アクション: キーに割り当てる値が作れる
 check("swap_direction は callback を返す", pm.swap_direction("Left").name == "callback")
 check("swap_select は PaneSelect(SwapWithActive)", pm.swap_select.name == "PaneSelect" and pm.swap_select.args.mode == "SwapWithActive")
+check("insert_key は callback を返す", pm.insert_key().name == "callback")
+check("insert_direction は callback を返す", pm.insert_direction("Left").name == "callback")
+check("cancel_insert は callback を返す", pm.cancel_insert().name == "callback")
+
+-- insert_flag(ADR 0005)
+check("insert_flag Left → --left", pm.insert_flag("Left") == "--left")
+check("insert_flag Right → --right", pm.insert_flag("Right") == "--right")
+check("insert_flag Up → --top", pm.insert_flag("Up") == "--top")
+check("insert_flag Down → --bottom", pm.insert_flag("Down") == "--bottom")
+check("insert_flag 不正値は nil", pm.insert_flag("Center") == nil and pm.insert_flag(nil) == nil)
+
+-- insert_key_action
+check("LEADER+i: サイドバーなら ignore(切り取り中でも)", pm.insert_key_action(5, true, true) == "ignore")
+check("LEADER+i: サイドバーなら ignore(切り取り無し)", pm.insert_key_action(nil, false, true) == "ignore")
+check("LEADER+i: 切り取り無しなら cut", pm.insert_key_action(nil, false, false) == "cut")
+check("LEADER+i: 切り取った pane が消えていたら cut", pm.insert_key_action(5, false, false) == "cut")
+check("LEADER+i: 切り取り中なら paste_mode", pm.insert_key_action(5, true, false) == "paste_mode")
+
+-- paste_action
+check("貼り付け: 切り取り無しなら none", pm.paste_action(nil, false, 2, false) == "none")
+check("貼り付け: 切り取った pane が消えていたら cancel", pm.paste_action(5, false, 2, false) == "cancel")
+check("貼り付け: サイドバーでは noop", pm.paste_action(5, true, 1, true) == "noop")
+check("貼り付け: 切り取った pane 自身では noop", pm.paste_action(5, true, 5, false) == "noop")
+check("貼り付け: それ以外は insert", pm.paste_action(5, true, 2, false) == "insert")
+
+-- cut_label
+check("cut_label: 切り取り中は ✂ 移動待ち", pm.cut_label(5) == "✂ 移動待ち  ")
+check("cut_label: 切り取り無しは空", pm.cut_label(nil) == "")
+
+-- status_label: mux をテスト内だけで差し替える(get_pane が無い id で例外を投げる版も模す)
+local wez = package.loaded.wezterm
+local alive = { [5] = true }
+wez.mux = { get_pane = function(id)
+    if alive[id] then return { id = id } end
+    error("pane not found")
+end }
+wez.GLOBAL.pane_move_cut = nil
+check("status_label: 切り取り無しは空", pm.status_label() == "")
+wez.GLOBAL.pane_move_cut = 5
+check("status_label: 切り取った pane があれば表示", pm.status_label() == "✂ 移動待ち  " and wez.GLOBAL.pane_move_cut == 5)
+alive[5] = nil
+check("status_label: 切り取った pane が閉じられたら空にして取り消す", pm.status_label() == "" and wez.GLOBAL.pane_move_cut == nil)
+wez.mux, wez.GLOBAL.pane_move_cut = nil, nil
 
 if failed > 0 then
     print(failed .. " failed")

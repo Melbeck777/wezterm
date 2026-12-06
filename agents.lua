@@ -421,8 +421,13 @@ function M.setup()
         local items = M.collect()
         draw_sidebars(items)
 
-        -- 右ステータス: キーテーブル表示 + エージェント状態のサマリ
+        -- 右ステータス: 切り取り中表示(ADR 0005) + キーテーブル表示 + エージェント状態のサマリ
         local cells = {}
+        -- pane_move は agents を require しているので、ファイル先頭で require すると循環する。ここで遅延 require する
+        local cut_label = require("pane_move").status_label()
+        if cut_label ~= "" then
+            table.insert(cells, { Text = cut_label })
+        end
         local kt = window:active_key_table()
         if kt then
             table.insert(cells, { Text = "TABLE: " .. kt .. "  " })
