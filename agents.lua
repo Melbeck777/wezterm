@@ -424,12 +424,14 @@ function M.setup()
         -- 右ステータス: 切り取り中表示(ADR 0005) + キーテーブル表示 + エージェント状態のサマリ
         local cells = {}
         -- pane_move は agents を require しているので、ファイル先頭で require すると循環する。ここで遅延 require する
-        local cut_label = require("pane_move").status_label()
+        --   status_label は切り取りが無いのに残った差し込み用のキーテーブルも片付けるので window を渡す
+        local cut_label = require("pane_move").status_label(window)
         if cut_label ~= "" then
             table.insert(cells, { Text = cut_label })
         end
         local kt = window:active_key_table()
-        if kt then
+        -- insert_pending(切り取り中の Esc 待ち)は「✂ 移動待ち」と重複するので出さない
+        if kt and kt ~= "insert_pending" then
             table.insert(cells, { Text = "TABLE: " .. kt .. "  " })
         end
         local count = {}

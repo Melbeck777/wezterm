@@ -162,6 +162,10 @@ return {
             { key = "l",      action = pane_move.insert_direction("Right") },
             { key = "Escape", action = pane_move.cancel_insert() },
         },
+        -- 切り取り中ずっと積んでおくテーブル(Esc で取り消すだけ。他のキーは普段どおり)
+        insert_pending = {
+            { key = "Escape", action = pane_move.cancel_insert() },
+        },
         -- copyモード leader + [
         copy_mode = {
             -- 移動

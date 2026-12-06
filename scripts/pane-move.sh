@@ -14,6 +14,12 @@ op=$2
 a=$3
 b=$4
 c=$5
+# 呼び出した GUI(親プロセス = wezterm-gui)に命令する。WEZTERM_UNIX_SOCKET が無いと wezterm cli は既定の
+# GUI(最初に起動したもの)に繋がり、GUI を別の GUI の pane から起動した場合は WEZTERM_UNIX_SOCKET がその別の GUI を指している。
+# どちらも GUI を 2 つ動かしているとき(worktree の設定での確認中など)に別の GUI の pane を動かしてしまうため、親の GUI のソケットを優先する
+if [ -S "$HOME/.local/share/wezterm/gui-sock-$PPID" ]; then
+    export WEZTERM_UNIX_SOCKET="$HOME/.local/share/wezterm/gui-sock-$PPID"
+fi
 cli() { "$wez" cli "$@"; }
 
 case "$op" in

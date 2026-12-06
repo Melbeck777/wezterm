@@ -63,6 +63,10 @@ for _, key in ipairs({ "h", "j", "k", "l" }) do
     check("insert_pane: " .. key .. " は callback", it and find(it, key) and find(it, key).action.name == "callback")
 end
 check("insert_pane: Escape で取り消し(callback)", it and find(it, "Escape") and find(it, "Escape").action.name == "callback")
+local ip = kb.key_tables.insert_pending
+check("insert_pending テーブルがある", ip ~= nil)
+check("insert_pending: Escape で取り消し(callback)", ip and find(ip, "Escape") and find(ip, "Escape").action.name == "callback")
+check("insert_pending: Escape だけ(他のキーは普段どおり)", ip and #ip == 1)
 
 -- 既存のバインドを壊していない
 check("Super+t は新規タブのまま", find(kb.keys, "t", "SUPER").action.name == "table")

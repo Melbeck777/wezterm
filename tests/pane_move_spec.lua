@@ -83,18 +83,38 @@ check("insert_flag Down → --bottom", pm.insert_flag("Down") == "--bottom")
 check("insert_flag 不正値は nil", pm.insert_flag("Center") == nil and pm.insert_flag(nil) == nil)
 
 -- insert_key_action
-check("LEADER+i: サイドバーなら ignore(切り取り中でも)", pm.insert_key_action(5, true, true) == "ignore")
-check("LEADER+i: サイドバーなら ignore(切り取り無し)", pm.insert_key_action(nil, false, true) == "ignore")
+check("LEADER+i: サイドバーで切り取り無しなら ignore", pm.insert_key_action(nil, false, true) == "ignore")
+check("LEADER+i: サイドバーで切り取った pane が消えていたら ignore", pm.insert_key_action(5, false, true) == "ignore")
+check("LEADER+i: サイドバーでも切り取り中なら paste_mode(右へ差し込むため)", pm.insert_key_action(5, true, true) == "paste_mode")
 check("LEADER+i: 切り取り無しなら cut", pm.insert_key_action(nil, false, false) == "cut")
 check("LEADER+i: 切り取った pane が消えていたら cut", pm.insert_key_action(5, false, false) == "cut")
 check("LEADER+i: 切り取り中なら paste_mode", pm.insert_key_action(5, true, false) == "paste_mode")
 
 -- paste_action
-check("貼り付け: 切り取り無しなら none", pm.paste_action(nil, false, 2, false) == "none")
-check("貼り付け: 切り取った pane が消えていたら cancel", pm.paste_action(5, false, 2, false) == "cancel")
-check("貼り付け: サイドバーでは noop", pm.paste_action(5, true, 1, true) == "noop")
-check("貼り付け: 切り取った pane 自身では noop", pm.paste_action(5, true, 5, false) == "noop")
-check("貼り付け: それ以外は insert", pm.paste_action(5, true, 2, false) == "insert")
+check("貼り付け: 切り取り無しなら none", pm.paste_action(nil, false, 2, false, "Left") == "none")
+check("貼り付け: 切り取り無しならサイドバーでも none", pm.paste_action(nil, false, 1, true, "Right") == "none")
+check("貼り付け: 切り取った pane が消えていたら cancel", pm.paste_action(5, false, 2, false, "Left") == "cancel")
+check("貼り付け: サイドバーで Right なら insert_sidebar", pm.paste_action(5, true, 1, true, "Right") == "insert_sidebar")
+for _, d in ipairs({ "Left", "Up", "Down" }) do
+    check("貼り付け: サイドバーで " .. d .. " は noop", pm.paste_action(5, true, 1, true, d) == "noop")
+end
+check("貼り付け: 切り取った pane 自身では noop", pm.paste_action(5, true, 5, false, "Right") == "noop")
+check("貼り付け: それ以外は insert", pm.paste_action(5, true, 2, false, "Left") == "insert")
+check("貼り付け: それ以外は Right でも insert", pm.paste_action(5, true, 2, false, "Right") == "insert")
+
+-- sidebar_insert_target: サイドバーの右隣(一番長く接している pane)。切り取った pane は除く
+--   サイドバー | X(全高)| Y
+local SB = { id = 1, left = 0, top = 0, width = 28, height = 24, sidebar = true }
+local X = { id = 2, left = 29, top = 0, width = 25, height = 24 }
+local Y = { id = 3, left = 55, top = 0, width = 25, height = 24 }
+check("sidebar_insert_target: サイドバー | A(全高)| B → A", pm.sidebar_insert_target({ SB, X, Y }, 1, 9) == 2)
+--   サイドバー | P(上 2/3)/ Q(下 1/3)| Y
+local P = { id = 4, left = 29, top = 0, width = 25, height = 16 }
+local Q = { id = 5, left = 29, top = 17, width = 25, height = 7 }
+check("sidebar_insert_target: 列が分かれていれば長く接している方(上 2/3)", pm.sidebar_insert_target({ SB, P, Q, Y }, 1, 9) == 4)
+check("sidebar_insert_target: 切り取った pane が右隣ならその先の pane", pm.sidebar_insert_target({ SB, X, Y }, 1, 2) == 3)
+check("sidebar_insert_target: サイドバー | 切り取った pane だけなら nil", pm.sidebar_insert_target({ SB, X }, 1, 2) == nil)
+check("sidebar_insert_target: サイドバーが infos に無ければ nil", pm.sidebar_insert_target({ X, Y }, 1, 9) == nil)
 
 -- cut_label
 check("cut_label: 切り取り中は ✂ 移動待ち", pm.cut_label(5) == "✂ 移動待ち  ")
@@ -107,12 +127,33 @@ wez.mux = { get_pane = function(id)
     if alive[id] then return { id = id } end
     error("pane not found")
 end }
+-- モックの window: active_key_table と perform_action だけ持つ
+local function mock_window(kt)
+    local w = { kt = kt, actions = {} }
+    function w:active_key_table() return self.kt end
+    function w:active_pane() return { id = 2 } end
+    function w:perform_action(a, p) table.insert(self.actions, a) end
+    return w
+end
+local w = mock_window(nil)
 wez.GLOBAL.pane_move_cut = nil
-check("status_label: 切り取り無しは空", pm.status_label() == "")
+check("status_label: 切り取り無しは空", pm.status_label(w) == "" and #w.actions == 0)
 wez.GLOBAL.pane_move_cut = 5
-check("status_label: 切り取った pane があれば表示", pm.status_label() == "✂ 移動待ち  " and wez.GLOBAL.pane_move_cut == 5)
+w = mock_window("insert_pending")
+check("status_label: 切り取った pane があれば表示", pm.status_label(w) == "✂ 移動待ち  " and wez.GLOBAL.pane_move_cut == 5)
+check("status_label: 切り取り中は insert_pending を残す", #w.actions == 0)
 alive[5] = nil
-check("status_label: 切り取った pane が閉じられたら空にして取り消す", pm.status_label() == "" and wez.GLOBAL.pane_move_cut == nil)
+check("status_label: 切り取った pane が閉じられたら空にして取り消す", pm.status_label(w) == "" and wez.GLOBAL.pane_move_cut == nil)
+check("status_label: 切り取りが無いのに残った insert_pending を ClearKeyTableStack で片付ける",
+    #w.actions == 1 and w.actions[1].name == "ClearKeyTableStack")
+w = mock_window("insert_pane")
+pm.status_label(w)
+check("status_label: 切り取り無しで残った insert_pane も片付ける", #w.actions == 1 and w.actions[1].name == "ClearKeyTableStack")
+w = mock_window("resize_pane")
+pm.status_label(w)
+check("status_label: 他のテーブル(resize_pane)には触らない", #w.actions == 0)
+check("status_label: window 無しでも落ちない", pm.status_label() == "")
+
 wez.mux, wez.GLOBAL.pane_move_cut = nil, nil
 
 if failed > 0 then

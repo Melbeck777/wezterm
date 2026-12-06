@@ -4,7 +4,9 @@
 --   Super+m → t/w : 一覧から選んだタブ / ウィンドウへ移す(新しいタブ / ウィンドウも可)
 -- pane の差し込み(ADR 0005)
 --   LEADER+i      : 今の pane を切り取る(右ステータスに「✂ 移動待ち」)
---   相手へ移動して LEADER+i → h/j/k/l : 相手の 左/下/上/右 に差し込む(相手を半分に割る)。Esc で切り取りを取り消す
+--   相手へ移動して LEADER+i → h/j/k/l : 相手の 左/下/上/右 に差し込む(相手を半分に割る)
+--   相手がサイドバーなら l だけ有効: サイドバーの右隣(一番長く接している pane)の左に差し込む(サイドバーには触らない)
+--   切り取り中は Esc で(どの段階でも)切り取りを取り消す(キーテーブル insert_pending)
 -- 左端の AI セッション一覧サイドバー(agents.lua)は固定し、入れ替えの対象にしない。
 -- 実際の移動は scripts/pane-move.sh(wezterm cli)が行う。ここでは相手の決定だけをする。
 local wezterm = require("wezterm")
@@ -91,21 +93,38 @@ function M.insert_flag(dir)
     return INSERT_FLAGS[dir]
 end
 
--- LEADER+i で何をするか: "ignore"(サイドバー)/ "cut"(切り取る)/ "paste_mode"(方向選択へ)
+-- LEADER+i で何をするか: "ignore"(サイドバーは切り取れない)/ "cut"(切り取る)/ "paste_mode"(方向選択へ)
 --   cut_exists: 切り取った pane がまだあるか
+--   切り取り中ならサイドバーでも方向選択へ進む(l でサイドバーの右へ差し込めるため。Q5)
 function M.insert_key_action(cut_id, cut_exists, active_is_sidebar)
-    if active_is_sidebar then return "ignore" end
-    if cut_id == nil or not cut_exists then return "cut" end
+    if cut_id == nil or not cut_exists then
+        return active_is_sidebar and "ignore" or "cut"
+    end
     return "paste_mode"
 end
 
 -- 方向キーで何をするか: "none"(切り取り無し)/ "cancel"(切り取った pane が消えた)/
---   "noop"(サイドバー・自分自身へは差し込まない。切り取りは残す)/ "insert"
-function M.paste_action(cut_id, cut_exists, active_id, active_is_sidebar)
+--   "noop"(自分自身・サイドバーの右以外へは差し込まない。切り取りは残す)/
+--   "insert_sidebar"(サイドバーの右へ。サイドバーの左は左端固定が崩れ、上下はサイドバーを割るため右だけ)/ "insert"
+function M.paste_action(cut_id, cut_exists, active_id, active_is_sidebar, dir)
     if cut_id == nil then return "none" end
     if not cut_exists then return "cancel" end
-    if active_is_sidebar or active_id == cut_id then return "noop" end
+    if active_id == cut_id then return "noop" end
+    if active_is_sidebar then
+        return dir == "Right" and "insert_sidebar" or "noop"
+    end
     return "insert"
+end
+
+-- サイドバーの右への差し込み先: サイドバーの右隣で一番近く・辺の重なりが一番長い pane。無ければ nil
+--   切り取った pane は除く(サイドバーの右隣が切り取った pane 自身のとき、その先の pane を相手にする。
+--   切り取った pane は一時タブへ退避してから差し込むため)
+function M.sidebar_insert_target(infos, sidebar_id, cut_id)
+    local rest = {}
+    for _, p in ipairs(infos) do
+        if p.id ~= cut_id then table.insert(rest, p) end
+    end
+    return M.neighbor(rest, sidebar_id, "Right")
 end
 
 -- 右ステータスの先頭に出す表示
@@ -253,6 +272,13 @@ function M.move_to_window()
     end)
 end
 
+-- 切り取りを終える(差し込み・取り消しのあと)。insert_pending の上に insert_pane が重なっていることがあるため、
+-- PopKeyTable(1 段だけ)ではなく ClearKeyTableStack で全部抜ける
+local function finish_insert(window, pane)
+    wezterm.GLOBAL.pane_move_cut = nil
+    window:perform_action(act.ClearKeyTableStack, pane)
+end
+
 -- LEADER+i: 切り取り / 切り取り中なら方向選択のキーテーブルへ
 function M.insert_key()
     return wezterm.action_callback(function(window, pane)
@@ -260,42 +286,64 @@ function M.insert_key()
         local action = M.insert_key_action(cut, pane_exists(cut), agents.is_sidebar(pane))
         if action == "cut" then
             wezterm.GLOBAL.pane_move_cut = pane:pane_id()
+            -- 切り取り中はどこでも Esc で取り消せるようにする(Q6 (a))。prevent_fallback は既定(false)のままなので
+            -- Esc 以外のキーは普段どおり動く。Esc はこの間 vim などに届かない
+            window:perform_action(act.ActivateKeyTable({ name = "insert_pending", one_shot = false }), pane)
         elseif action == "paste_mode" then
             window:perform_action(act.ActivateKeyTable({ name = "insert_pane", one_shot = true, timeout_milliseconds = 3000 }), pane)
         end
     end)
 end
 
+-- サイドバーの右へ差し込む: サイドバーの右隣の pane の左に入れる(サイドバーは割らない・外さない。ADR 0005)
+--   相手が無い(サイドバーの右が切り取った pane だけ)なら何もしない。差し込んだら true
+local function insert_beside_sidebar(cut, sidebar)
+    local tab = sidebar:tab()
+    if not tab then return false end
+    local target = M.sidebar_insert_target(infos_of(tab), sidebar:pane_id(), cut)
+    if not target then return false end
+    run("insert", cut, target, "--left")
+    return true
+end
+
 -- insert_pane テーブルの h/j/k/l: 切り取った pane を今の pane の dir 側へ差し込む
 function M.insert_direction(dir)
     return wezterm.action_callback(function(window, pane)
         local cut = wezterm.GLOBAL.pane_move_cut
-        local action = M.paste_action(cut, pane_exists(cut), pane:pane_id(), agents.is_sidebar(pane))
+        local action = M.paste_action(cut, pane_exists(cut), pane:pane_id(), agents.is_sidebar(pane), dir)
         if action == "insert" then
             run("insert", cut, pane:pane_id(), M.insert_flag(dir))
-            wezterm.GLOBAL.pane_move_cut = nil
+            finish_insert(window, pane)
+        elseif action == "insert_sidebar" then
+            if insert_beside_sidebar(cut, pane) then finish_insert(window, pane) end
         elseif action == "cancel" then
-            wezterm.GLOBAL.pane_move_cut = nil
+            finish_insert(window, pane)
         end
     end)
 end
 
--- insert_pane テーブルの Escape: 切り取りを取り消してテーブルを抜ける
+-- insert_pending / insert_pane テーブルの Escape: 切り取りを取り消してテーブルを全部抜ける
 function M.cancel_insert()
     return wezterm.action_callback(function(window, pane)
-        wezterm.GLOBAL.pane_move_cut = nil
-        -- callback から抜けるとき one_shot のテーブルが残る版に備えて明示的に抜ける
-        window:perform_action(act.PopKeyTable, pane)
+        finish_insert(window, pane)
     end)
 end
 
+-- 切り取り中だけ積むキーテーブル(切り取りが無いのに残っていたら片付ける)
+local INSERT_TABLES = { insert_pending = true, insert_pane = true }
+
 -- 右ステータス用(agents.lua の update-status から毎回呼ばれる)。mux を見るだけで OS のプロセスは呼ばない
-function M.status_label()
+function M.status_label(window)
     local cut = wezterm.GLOBAL.pane_move_cut
     if cut ~= nil and not pane_exists(cut) then
         -- 切り取った pane が閉じられていたら取り消す
         wezterm.GLOBAL.pane_move_cut = nil
         cut = nil
+    end
+    -- 切り取った pane が閉じられた・別ウィンドウで取り消された等で、切り取りが無いのにテーブルが残っていたら抜ける
+    -- (キーテーブルはウィンドウごとなので、他のウィンドウの分はそのウィンドウの update-status で片付く)
+    if cut == nil and window and INSERT_TABLES[window:active_key_table() or ""] then
+        window:perform_action(act.ClearKeyTableStack, window:active_pane())
     end
     return M.cut_label(cut)
 end

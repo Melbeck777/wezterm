@@ -28,13 +28,13 @@ wezterm.lua ──require──> agents.lua      (setup: update-status / window-
      └─require──> keybinds.lua ──> agents.lua / pane_move.lua / window_name.lua の関数をキーに割り当てる
 pane_move.lua ──background_child_process──> scripts/pane-move.sh ──> wezterm cli
 pane_move.lua ──> agents.is_sidebar()(サイドバーを入れ替えの対象から外す)
-agents.lua ──(update-status 内で遅延 require)──> pane_move.status_label()(右ステータス先頭の「✂ 移動待ち」)
+agents.lua ──(update-status 内で遅延 require)──> pane_move.status_label(window)(右ステータス先頭の「✂ 移動待ち」、残った差し込み用キーテーブルの片付け)
 ```
 
 ## イベント
 
 - `update-status` は agents.lua と pane_move.lua の両方が登録している(登録順に両方呼ばれる)。
-- right status(タブバー右端)は agents.lua の `update-status` だけが設定し、先頭に `pane_move.status_label()`(切り取り中だけ「✂ 移動待ち」。ADR 0005)を入れる。pane_move.lua が agents.lua を require しているので、循環を避けるため関数の中で require する。
+- right status(タブバー右端)は agents.lua の `update-status` だけが設定し、先頭に `pane_move.status_label(window)`(切り取り中だけ「✂ 移動待ち」。ADR 0005)を入れる。キーテーブル表示(`TABLE: ...`)は `insert_pending` のときだけ省く(「✂ 移動待ち」と重複するため)。pane_move.lua が agents.lua を require しているので、循環を避けるため関数の中で require する。
 - left status(タブバー左端)は agents.lua の `update-status` だけが `set_left_status` で設定し、`window_name.left_status(window)`(フルスクリーン中だけウィンドウ名、通常時は空)を先頭に連結する。2 か所で set すると後勝ちになるため。
 - 移動処理は GUI スレッドを止めないよう、`wezterm.background_child_process` でシェルスクリプトに任せる。
 - `format-window-title` は window_name.lua だけが登録する。表示名は「明示名 → 最初のタブ名 → ワークスペース名 → "wezterm"」(ADR 0004)。
