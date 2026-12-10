@@ -399,37 +399,102 @@ local function draw_sidebars(items)
     end)
 end
 
--- アクティブタブにサイドバーが無ければ左端に差し込む/不要なら閉じる
+-- サイドバーを差し込む pane を選ぶ(純粋関数。infos は panes_with_info を {index,left,top,width,height} にしたもの)
+--   WezTerm 20240203 の top_level 分割は、pane が複数あるタブでタブの幅(tab:get_size())を狂わせ、
+--   次のリサイズで「サイドバー幅 + 1」列はみ出す(ADR 0007)。なので左上の pane(葉)を通常の分割で左に割る。
+--   それが上から下まである pane なら全高のサイドバーになる(full)。左端の列が上下に分かれていれば左上の pane の高さだけ
+--   戻り値: { index, full, fraction }(fraction は割る pane の幅に対する割合)。対象が無ければ nil
+function M.sidebar_split_target(infos)
+    local target, bottom = nil, 0
+    for _, p in ipairs(infos) do
+        if p.left == 0 and p.top == 0 then target = p end
+        bottom = math.max(bottom, p.top + p.height)
+    end
+    if not target then return nil end
+    local fraction = math.min(math.max(M.SIDEBAR_COLS / math.max(target.width, 1), 0.05), 0.5)
+    return { index = target.index, full = target.height >= bottom, fraction = fraction }
+end
+
+-- サイドバーの幅を want 列へ戻す操作(純粋関数)。戻り値: { sidebar_index, direction, amount } / 直さなくてよければ nil
+--   WezTerm はウィンドウが広がった差分を横分割の左右に半分ずつ配るので、リサイズのたびにサイドバーが広がる(ADR 0007)
+--   ±1 列は許す(毎回動かさないため)。隣が狭いときはサイドバーを隣との合計の半分までにする
+function M.sidebar_width_fix(infos, want)
+    local sb
+    for _, p in ipairs(infos) do
+        if p.sidebar then sb = p; break end
+    end
+    if not sb then return nil end
+    local right_edge = sb.left + sb.width
+    -- サイドバーと同じ分割に属する幅: 同じ高さの隣 pane があればそれとの合計(左上だけのサイドバー)、無ければタブの右端まで
+    local avail
+    for _, p in ipairs(infos) do
+        if p.left == right_edge + 1 and p.top == sb.top and p.height == sb.height then
+            avail = sb.width + 1 + p.width
+            break
+        end
+    end
+    if not avail then
+        local max_right = right_edge
+        for _, p in ipairs(infos) do max_right = math.max(max_right, p.left + p.width) end
+        avail = max_right - sb.left
+    end
+    local target = math.min(want, math.floor((avail - 1) / 2))
+    local delta = target - sb.width
+    if math.abs(delta) <= 1 then return nil end
+    return { sidebar_index = sb.index, direction = delta > 0 and "Right" or "Left", amount = math.abs(delta) }
+end
+
+-- pane の合計幅がタブの幅を超えている列数(純粋関数)。top_level 分割で一度ずれたタブは Lua からは直せない(ADR 0007)
+function M.tab_overflow(infos, tab_cols)
+    local max_right = 0
+    for _, p in ipairs(infos) do max_right = math.max(max_right, p.left + p.width) end
+    return math.max(max_right - tab_cols, 0)
+end
+
+-- panes_with_info を純粋関数に渡せる形にする(pane も持たせる)
+local function pane_infos(tab)
+    local list = {}
+    for _, i in ipairs(tab:panes_with_info()) do
+        table.insert(list, {
+            index = i.index,
+            left = i.left,
+            top = i.top,
+            width = i.width,
+            height = i.height,
+            is_active = i.is_active,
+            is_zoomed = i.is_zoomed,
+            pane = i.pane,
+            sidebar = is_sidebar(i.pane),
+        })
+    end
+    return list
+end
+
+-- アクティブタブにサイドバーが無ければ左端に差し込む/不要なら閉じる。そのタブと pane 一覧を返す
 local function ensure_sidebar(window)
     local tab = window:mux_window():active_tab()
-    if not tab then return end
+    if not tab then return nil, nil end
+    local infos = pane_infos(tab)
     local sidebars, others = {}, {}
-    for _, p in ipairs(tab:panes()) do
-        table.insert(is_sidebar(p) and sidebars or others, p)
+    for _, i in ipairs(infos) do
+        table.insert(i.sidebar and sidebars or others, i)
     end
 
     if not sidebar_enabled() or #others == 0 then
-        for _, p in ipairs(sidebars) do close_sidebar(p) end
-        return
+        for _, i in ipairs(sidebars) do close_sidebar(i.pane) end
+        return tab, infos
     end
     -- 重複して作られていたら1つ残して閉じる
-    for i = 2, #sidebars do close_sidebar(sidebars[i]) end
-    if #sidebars > 0 then
-        -- 幅の自動調整はしない: wezterm cli adjust-pane-size は --pane-id ではなく
-        -- タブのアクティブペインを動かすため、入力中のペインが縮み続けてしまう
-        return
-    end
+    for n = 2, #sidebars do close_sidebar(sidebars[n].pane) end
+    if #sidebars > 0 then return tab, infos end
 
-    -- top_level split の size をセル数で渡すと、ペインが複数あるタブで幅が崩れるため
-    -- タブ全体の幅に対する割合で指定する
-    local tab_cols = tab:get_size().cols
-    local fraction = math.min(math.max(M.SIDEBAR_COLS / math.max(tab_cols, 1), 0.05), 0.5)
+    local target = M.sidebar_split_target(others)
+    if not target then return tab, infos end
     local active = tab:active_pane()
     local ok, new_pane = pcall(function()
-        return active:split({
+        return infos[target.index + 1].pane:split({
             direction = "Left",
-            top_level = true,
-            size = fraction,
+            size = target.fraction,
             args = { "/bin/bash", SIDEBAR_SCRIPT },
         })
     end)
@@ -437,6 +502,38 @@ local function ensure_sidebar(window)
         remember_sidebar(new_pane)
         active:activate() -- フォーカスは元のペインに戻す
     end
+    return tab, infos
+end
+
+-- サイドバーの幅を 28 列へ戻す(タブのサイズ・pane の数が前回と変わったときだけ)・ずれたタブを知らせる
+--   AdjustPaneSize はタブのアクティブ pane に効くので、サイドバーを一度アクティブにしてから送り、元に戻す。
+--   act.Multiple にまとめると GUI が固まった(ADR 0007)ので、perform_action を 1 つずつ送る(GUI が順に処理する)
+local checked = {} -- tab_id -> "cols x rows / pane 数"
+local warned = {}  -- tab_id -> true(ずれの通知は 1 タブ 1 回)
+local function keep_sidebar_width(window, pane, tab, infos)
+    if not tab or not infos or not sidebar_enabled() then return end
+    local size = tab:get_size()
+    local key = size.cols .. "x" .. size.rows .. "/" .. #infos
+    local id = tab:tab_id()
+    if checked[id] == key then return end
+    checked[id] = key
+    local active
+    for _, i in ipairs(infos) do
+        if i.is_zoomed then return end -- ズーム中は位置が当てにならない
+        if i.is_active then active = i end
+    end
+
+    if not warned[id] and M.tab_overflow(infos, size.cols) > 0 then
+        warned[id] = true
+        window:toast_notification("agents",
+            "このタブは pane の幅がずれています(WezTerm の不具合)。右端が切れたら、タブを作り直してください", nil, 6000)
+    end
+
+    local fix = M.sidebar_width_fix(infos, M.SIDEBAR_COLS)
+    if not fix or not active then return end
+    window:perform_action(act.ActivatePaneByIndex(fix.sidebar_index), pane)
+    window:perform_action(act.AdjustPaneSize({ fix.direction, fix.amount }), pane)
+    window:perform_action(act.ActivatePaneByIndex(active.index), pane)
 end
 
 -- サイドバーの表示/非表示切り替え
@@ -463,7 +560,9 @@ end
 function M.setup()
     wezterm.on("update-status", function(window, pane)
         migrate_sidebars()
-        ensure_sidebar(window)
+        local tab, infos = ensure_sidebar(window)
+        -- 毎回の処理はタブのサイズと前回値の比較だけ(変わったときだけ幅を直す)
+        keep_sidebar_width(window, pane, tab, infos)
         local items = M.collect()
         draw_sidebars(items)
 

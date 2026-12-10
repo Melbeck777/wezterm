@@ -124,6 +124,53 @@ local att = agents.by_attention({
 })
 check("by_attention order", att[1].pane_id == 5 and att[2].pane_id == 4 and att[3].pane_id == 3 and att[4].pane_id == 2 and att[5].pane_id == 1)
 
+-- sidebar_split_target: サイドバーを差し込む pane(ADR 0007: top_level 分割は使わない)
+local function pi(index, left, top, width, height, sidebar)
+    return { index = index, left = left, top = top, width = width, height = height, sidebar = sidebar }
+end
+local t = agents.sidebar_split_target({ pi(0, 0, 0, 546, 142) })
+check("split: single pane -> that pane, full height", t and t.index == 0 and t.full == true)
+check("split: fraction = 28 / width", t and math.abs(t.fraction - 28 / 546) < 1e-9)
+-- neovim のタブ: oil(左端・全高) | owner / 子
+t = agents.sidebar_split_target({ pi(0, 0, 0, 217, 142), pi(1, 218, 0, 328, 70), pi(2, 218, 71, 328, 71) })
+check("split: full-height left pane is split", t and t.index == 0 and t.full == true)
+-- 左端の列が上下に分かれている(resume で作り直したタブ): 左上の pane だけ
+t = agents.sidebar_split_target({ pi(0, 0, 0, 307, 70), pi(1, 0, 71, 307, 71), pi(2, 308, 0, 238, 142) })
+check("split: stacked left column -> top-left pane, not full", t and t.index == 0 and t.full == false)
+-- 並び順に依らず左上を選ぶ
+t = agents.sidebar_split_target({ pi(0, 308, 0, 238, 142), pi(1, 0, 71, 307, 71), pi(2, 0, 0, 307, 70) })
+check("split: picks top-left regardless of order", t and t.index == 2)
+-- 割合は 0.05〜0.5 に収める(狭い pane でも半分まで)
+t = agents.sidebar_split_target({ pi(0, 0, 0, 40, 30) })
+check("split: fraction capped at 0.5", t and t.fraction == 0.5)
+t = agents.sidebar_split_target({ pi(0, 0, 0, 1000, 30) })
+check("split: fraction at least 0.05", t and t.fraction == 0.05)
+check("split: no panes -> nil", agents.sidebar_split_target({}) == nil)
+
+-- sidebar_width_fix: 28 列へ戻す操作(リサイズでサイドバーが広がったとき)
+local f = agents.sidebar_width_fix({ pi(0, 0, 0, 170, 142, true), pi(1, 171, 0, 375, 142) }, 28)
+check("fix: wide sidebar -> Left by 142", f and f.sidebar_index == 0 and f.direction == "Left" and f.amount == 142)
+f = agents.sidebar_width_fix({ pi(0, 0, 0, 10, 142, true), pi(1, 11, 0, 535, 142) }, 28)
+check("fix: narrow sidebar -> Right by 18", f and f.direction == "Right" and f.amount == 18)
+check("fix: 28 -> nil", agents.sidebar_width_fix({ pi(0, 0, 0, 28, 142, true), pi(1, 29, 0, 517, 142) }, 28) == nil)
+check("fix: 29 (±1) -> nil", agents.sidebar_width_fix({ pi(0, 0, 0, 29, 142, true), pi(1, 30, 0, 516, 142) }, 28) == nil)
+check("fix: 27 (±1) -> nil", agents.sidebar_width_fix({ pi(0, 0, 0, 27, 142, true), pi(1, 28, 0, 518, 142) }, 28) == nil)
+-- サイドバーが 2 番目以降に並んでいても index を返す
+f = agents.sidebar_width_fix({ pi(0, 40, 0, 506, 142), pi(1, 0, 0, 39, 142, true) }, 28)
+check("fix: sidebar index from info", f and f.sidebar_index == 1 and f.amount == 11)
+-- 狭いウィンドウ: 隣との合計の半分まで
+f = agents.sidebar_width_fix({ pi(0, 0, 0, 30, 40, true), pi(1, 31, 0, 19, 40) }, 28)
+check("fix: small window -> at most half", f and f.direction == "Left" and f.amount == 6)
+-- 左上だけのサイドバー: 隣(同じ行の右の pane)との合計で考える
+f = agents.sidebar_width_fix({ pi(0, 0, 0, 60, 70, true), pi(1, 61, 0, 246, 70), pi(2, 0, 71, 307, 71), pi(3, 308, 0, 238, 142) }, 28)
+check("fix: partial sidebar -> Left by 32", f and f.direction == "Left" and f.amount == 32)
+check("fix: no sidebar -> nil", agents.sidebar_width_fix({ pi(0, 0, 0, 546, 142) }, 28) == nil)
+
+-- tab_overflow: pane の合計幅がタブの幅を超えている列数(WezTerm の top_level 分割で起きたずれ)
+check("overflow: 574 on 546 -> 28", agents.tab_overflow({ pi(0, 0, 0, 39, 142, true), pi(1, 40, 0, 217, 142), pi(2, 258, 0, 316, 142) }, 546) == 28)
+check("overflow: fits -> 0", agents.tab_overflow({ pi(0, 0, 0, 28, 142, true), pi(1, 29, 0, 517, 142) }, 546) == 0)
+check("overflow: narrower -> 0", agents.tab_overflow({ pi(0, 0, 0, 28, 142, true), pi(1, 29, 0, 500, 142) }, 546) == 0)
+
 if failed > 0 then
     print(failed .. " failed"); os.exit(1)
 end
