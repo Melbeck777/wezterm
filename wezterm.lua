@@ -77,7 +77,7 @@ wezterm.on("format-tab-title", function(tab, tabs, panes, config, hover, max_wid
     -- エージェントの状態バッジ
     local badge = agents.tab_badge(tab.active_pane)
     local badge_text = badge and (" " .. badge.icon) or ""
-    local title = "   " .. wezterm.truncate_right(window_name.tab_label(tab.tab_title, tab.active_pane.title), max_width - 1 - #badge_text) .. "   "
+    local title = "   " .. wezterm.truncate_right(require("tab_name").for_tab(tab), max_width - 1 - #badge_text) .. "   "
     return {
         { Background = { Color = edge_background } },
         { Foreground = { Color = edge_foreground } },

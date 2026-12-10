@@ -11,6 +11,7 @@
 --   - AI(LLM)は一切呼ばないので token 消費は 0
 local wezterm = require("wezterm")
 local act = wezterm.action
+local tree = require("sidebar_tree") -- タブ → owner → 子の木(ADR-0009)
 
 local M = {}
 
@@ -111,14 +112,16 @@ local function inspect(p, now)
 end
 
 -- 全ワークスペースのエージェントセッションを収集
+--   並びはウィンドウ → タブ → pane の順(状態では並べ替えない。ADR-0009)。対応待ちの順が要るときは M.by_attention
 local cache = { at = -1, items = {} }
 function M.collect()
     local now = os.time()
     if cache.at == now then return cache.items end -- 同じ秒の中では使い回す
     local list = {}
-    for _, win in ipairs(wezterm.mux.all_windows()) do
+    for window_index, win in ipairs(wezterm.mux.all_windows()) do
         for tab_index, tab in ipairs(win:tabs()) do
-            for _, p in ipairs(tab:panes()) do
+            local tab_title = tab:get_title()
+            for pos, p in ipairs(tab:panes()) do
                 local vars = p:get_user_vars()
                 if vars.agent_sidebar == nil then
                     local state, since
@@ -140,6 +143,11 @@ function M.collect()
                                 since = since,
                                 dir = info.dir,
                                 tab_index = tab_index,
+                                window_index = window_index,
+                                tab_title = tab_title,
+                                pane_id = p:pane_id(),
+                                title = p:get_title(),
+                                pos = pos,
                             })
                         end
                     end
@@ -147,13 +155,27 @@ function M.collect()
             end
         end
     end
+    cache = { at = now, items = list }
+    return list
+end
+
+-- 対応が必要な順(入力待ち → 完了 → 実行中 → 待機、同じ状態なら長く待たせている順)に並べた写し
+function M.by_attention(items)
+    local list = {}
+    for i, it in ipairs(items) do list[i] = it end
     table.sort(list, function(a, b)
         local oa, ob = STATE[a.state].order, STATE[b.state].order
         if oa ~= ob then return oa < ob end
-        return (a.since or math.huge) < (b.since or math.huge) -- 長く待たせている順
+        local sa, sb = a.since or math.huge, b.since or math.huge
+        if sa ~= sb then return sa < sb end
+        return (a.pane_id or 0) < (b.pane_id or 0)
     end)
-    cache = { at = now, items = list }
     return list
+end
+
+-- 木(タブ → owner → 子)。.orchestra.json は sidebar_tree.load が 5 秒に 1 回だけ読む
+function M.groups(items)
+    return tree.build(items, tree.load())
 end
 
 local function invalidate() cache.at = -1 end
@@ -169,19 +191,22 @@ end
 -- 一覧ピッカー(選択でそのペインへジャンプ)
 function M.picker()
     return wezterm.action_callback(function(window, pane)
-        local items = M.collect()
-        if #items == 0 then
+        -- サイドバーと同じ順・同じ名前(ADR-0009)
+        local rows = tree.flatten(M.groups(M.collect()))
+        if #rows == 0 then
             window:toast_notification("agents", "起動中のエージェントはありません", nil, 2000)
             return
         end
-        local choices = {}
-        for i, it in ipairs(items) do
+        local choices, items = {}, {}
+        for i, r in ipairs(rows) do
+            local it = r.item
+            items[i] = it
             local st = STATE[it.state]
             local label = wezterm.format({
                 { Foreground = { Color = st.color } },
                 { Text = string.format("%s %-4s", st.icon, st.label) },
                 "ResetAttributes",
-                { Text = string.format("  %-6s %-24s [%s]  %s", it.name, it.dir, it.workspace, elapsed(it.since)) },
+                { Text = string.format("  %s  %s  [%s]  %s", r.group.title, r.name, it.workspace, elapsed(it.since)) },
             })
             table.insert(choices, { id = tostring(i), label = label })
         end
@@ -200,7 +225,7 @@ end
 -- 対応が必要なセッション(入力待ち→完了の順、古い順)へジャンプ
 function M.next_attention()
     return wezterm.action_callback(function(window, pane)
-        for _, it in ipairs(M.collect()) do
+        for _, it in ipairs(M.by_attention(M.collect())) do
             if (it.state == "waiting" or it.state == "done") and it.pane:pane_id() ~= pane:pane_id() then
                 focus(window, pane, it)
                 return
@@ -226,7 +251,7 @@ local LEFT_MAX_ITEMS = 6  -- これ以上は "+N" にまとめる
 local LEFT_DIR_WIDTH = 14 -- ディレクトリ名の最大幅
 
 function M.left_status()
-    local items = M.collect()
+    local items = M.by_attention(M.collect())
     if #items == 0 then return "" end
     local cells = { { Foreground = { Color = "#7a8288" } }, { Text = " " .. nf.md_robot .. " " .. #items .. "  " } }
     for i, it in ipairs(items) do
@@ -269,7 +294,11 @@ local RESET = "\27[0m"
 local GRAY, TEXT = "#7a8288", "#c8ccd4"
 
 -- サイドバーに表示するテキスト(ANSI カラー付き、改行は \n)を items から組み立てる
-function M.render_sidebar(items, width, now)
+--   上部: 件数・対応待ち(入力待ち + 完了)の数・状態別の数
+--   本体: タブ見出し(タブ番号 + タブ名)→ その下の pane。owner のタブは owner → 子を ├ └ で 1 段下げる(ADR-0009)
+--   idx: sidebar_tree.index の結果(省略時は .orchestra.json を読んだもの)
+local HEAD, TREE_LINE = "#a9b1d6", "#565f89"
+function M.render_sidebar(items, width, now, idx)
     width = width or M.SIDEBAR_COLS
     local inner = math.max(width - 2, 8)
     local lines = {}
@@ -283,28 +312,45 @@ function M.render_sidebar(items, width, now)
             table.insert(summary, ansi_fg(STATE[key].color) .. STATE[key].icon .. " " .. count[key])
         end
     end
+    local attention = (count.waiting or 0) + (count.done or 0)
 
     add(ansi_fg(GRAY) .. " " .. nf.md_robot .. " AI SESSIONS " .. #items .. RESET)
-    add(" " .. table.concat(summary, "  ") .. RESET)
+    if attention > 0 then
+        add(" " .. ansi_fg(STATE.waiting.color) .. STATE.waiting.icon .. " 対応待ち " .. attention .. " 件" .. RESET)
+    else
+        add(" " .. ansi_fg(GRAY) .. "対応待ちなし" .. RESET)
+    end
+    if #summary > 0 then add(" " .. table.concat(summary, "  ") .. RESET) end
     add(ansi_fg("#3b4252") .. " " .. string.rep("─", inner) .. RESET)
     if #items == 0 then
         add(ansi_fg(GRAY) .. "  (セッションなし)" .. RESET)
     end
 
-    -- ワークスペースが複数あるときだけワークスペース名を出す
+    -- ワークスペースが複数あるときだけ見出しにワークスペース名を出す
     local workspaces = {}
     for _, it in ipairs(items) do workspaces[it.workspace] = true end
     local first_ws = next(workspaces)
     local multi_ws = first_ws ~= nil and next(workspaces, first_ws) ~= nil
 
-    for _, it in ipairs(items) do
-        local st = STATE[it.state]
-        local t = elapsed(it.since, now)
-        add(" " .. ansi_fg(st.color) .. st.icon .. " " .. st.label .. RESET
-            .. (t ~= "" and (ansi_fg(GRAY) .. " " .. t .. RESET) or ""))
-        local where = (multi_ws and (it.workspace .. ":") or "") .. "tab" .. (it.tab_index or "?")
-        local dir = wezterm.truncate_right(it.dir ~= "" and it.dir or it.name, math.max(inner - #where - 2, 4))
-        add("   " .. ansi_fg(TEXT) .. dir .. RESET .. " " .. ansi_fg(GRAY) .. where .. RESET)
+    local groups = tree.build(items, idx or tree.load())
+    for _, g in ipairs(groups) do
+        local ws = (multi_ws and g.rows[1]) and (g.rows[1].item.workspace .. ":") or ""
+        local num = ws .. tostring(g.tab_index)
+        add(" " .. ansi_fg(HEAD) .. num .. " " .. wezterm.truncate_right(g.title, math.max(inner - #num - 1, 4)) .. RESET)
+        for _, r in ipairs(g.rows) do
+            local it = r.item
+            local st = STATE[it.state]
+            local t = elapsed(it.since, now)
+            local prefix = r.depth > 0 and ("   " .. ansi_fg(TREE_LINE) .. (r.last and "└ " or "├ ") .. RESET) or "  "
+            local prefix_cols = r.depth > 0 and 5 or 2
+            -- アイコン(1)+ 空白(1)+ 名前 + 経過時間
+            local tail = t ~= "" and (" " .. t) or ""
+            local budget = math.max(inner + 1 - prefix_cols - 2 - #tail, 4)
+            local attn = it.state == "waiting" or it.state == "done"
+            add(prefix .. ansi_fg(st.color) .. st.icon .. " "
+                .. ansi_fg(attn and st.color or TEXT) .. wezterm.truncate_right(r.name, budget) .. RESET
+                .. (tail ~= "" and (ansi_fg(GRAY) .. tail .. RESET) or ""))
+        end
     end
     return table.concat(lines, "\n") .. "\n"
 end
@@ -353,37 +399,102 @@ local function draw_sidebars(items)
     end)
 end
 
--- アクティブタブにサイドバーが無ければ左端に差し込む/不要なら閉じる
+-- サイドバーを差し込む pane を選ぶ(純粋関数。infos は panes_with_info を {index,left,top,width,height} にしたもの)
+--   WezTerm 20240203 の top_level 分割は、pane が複数あるタブでタブの幅(tab:get_size())を狂わせ、
+--   次のリサイズで「サイドバー幅 + 1」列はみ出す(ADR 0007)。なので左上の pane(葉)を通常の分割で左に割る。
+--   それが上から下まである pane なら全高のサイドバーになる(full)。左端の列が上下に分かれていれば左上の pane の高さだけ
+--   戻り値: { index, full, fraction }(fraction は割る pane の幅に対する割合)。対象が無ければ nil
+function M.sidebar_split_target(infos)
+    local target, bottom = nil, 0
+    for _, p in ipairs(infos) do
+        if p.left == 0 and p.top == 0 then target = p end
+        bottom = math.max(bottom, p.top + p.height)
+    end
+    if not target then return nil end
+    local fraction = math.min(math.max(M.SIDEBAR_COLS / math.max(target.width, 1), 0.05), 0.5)
+    return { index = target.index, full = target.height >= bottom, fraction = fraction }
+end
+
+-- サイドバーの幅を want 列へ戻す操作(純粋関数)。戻り値: { sidebar_index, direction, amount } / 直さなくてよければ nil
+--   WezTerm はウィンドウが広がった差分を横分割の左右に半分ずつ配るので、リサイズのたびにサイドバーが広がる(ADR 0007)
+--   ±1 列は許す(毎回動かさないため)。隣が狭いときはサイドバーを隣との合計の半分までにする
+function M.sidebar_width_fix(infos, want)
+    local sb
+    for _, p in ipairs(infos) do
+        if p.sidebar then sb = p; break end
+    end
+    if not sb then return nil end
+    local right_edge = sb.left + sb.width
+    -- サイドバーと同じ分割に属する幅: 同じ高さの隣 pane があればそれとの合計(左上だけのサイドバー)、無ければタブの右端まで
+    local avail
+    for _, p in ipairs(infos) do
+        if p.left == right_edge + 1 and p.top == sb.top and p.height == sb.height then
+            avail = sb.width + 1 + p.width
+            break
+        end
+    end
+    if not avail then
+        local max_right = right_edge
+        for _, p in ipairs(infos) do max_right = math.max(max_right, p.left + p.width) end
+        avail = max_right - sb.left
+    end
+    local target = math.min(want, math.floor((avail - 1) / 2))
+    local delta = target - sb.width
+    if math.abs(delta) <= 1 then return nil end
+    return { sidebar_index = sb.index, direction = delta > 0 and "Right" or "Left", amount = math.abs(delta) }
+end
+
+-- pane の合計幅がタブの幅を超えている列数(純粋関数)。top_level 分割で一度ずれたタブは Lua からは直せない(ADR 0007)
+function M.tab_overflow(infos, tab_cols)
+    local max_right = 0
+    for _, p in ipairs(infos) do max_right = math.max(max_right, p.left + p.width) end
+    return math.max(max_right - tab_cols, 0)
+end
+
+-- panes_with_info を純粋関数に渡せる形にする(pane も持たせる)
+local function pane_infos(tab)
+    local list = {}
+    for _, i in ipairs(tab:panes_with_info()) do
+        table.insert(list, {
+            index = i.index,
+            left = i.left,
+            top = i.top,
+            width = i.width,
+            height = i.height,
+            is_active = i.is_active,
+            is_zoomed = i.is_zoomed,
+            pane = i.pane,
+            sidebar = is_sidebar(i.pane),
+        })
+    end
+    return list
+end
+
+-- アクティブタブにサイドバーが無ければ左端に差し込む/不要なら閉じる。そのタブと pane 一覧を返す
 local function ensure_sidebar(window)
     local tab = window:mux_window():active_tab()
-    if not tab then return end
+    if not tab then return nil, nil end
+    local infos = pane_infos(tab)
     local sidebars, others = {}, {}
-    for _, p in ipairs(tab:panes()) do
-        table.insert(is_sidebar(p) and sidebars or others, p)
+    for _, i in ipairs(infos) do
+        table.insert(i.sidebar and sidebars or others, i)
     end
 
     if not sidebar_enabled() or #others == 0 then
-        for _, p in ipairs(sidebars) do close_sidebar(p) end
-        return
+        for _, i in ipairs(sidebars) do close_sidebar(i.pane) end
+        return tab, infos
     end
     -- 重複して作られていたら1つ残して閉じる
-    for i = 2, #sidebars do close_sidebar(sidebars[i]) end
-    if #sidebars > 0 then
-        -- 幅の自動調整はしない: wezterm cli adjust-pane-size は --pane-id ではなく
-        -- タブのアクティブペインを動かすため、入力中のペインが縮み続けてしまう
-        return
-    end
+    for n = 2, #sidebars do close_sidebar(sidebars[n].pane) end
+    if #sidebars > 0 then return tab, infos end
 
-    -- top_level split の size をセル数で渡すと、ペインが複数あるタブで幅が崩れるため
-    -- タブ全体の幅に対する割合で指定する
-    local tab_cols = tab:get_size().cols
-    local fraction = math.min(math.max(M.SIDEBAR_COLS / math.max(tab_cols, 1), 0.05), 0.5)
+    local target = M.sidebar_split_target(others)
+    if not target then return tab, infos end
     local active = tab:active_pane()
     local ok, new_pane = pcall(function()
-        return active:split({
+        return infos[target.index + 1].pane:split({
             direction = "Left",
-            top_level = true,
-            size = fraction,
+            size = target.fraction,
             args = { "/bin/bash", SIDEBAR_SCRIPT },
         })
     end)
@@ -391,6 +502,38 @@ local function ensure_sidebar(window)
         remember_sidebar(new_pane)
         active:activate() -- フォーカスは元のペインに戻す
     end
+    return tab, infos
+end
+
+-- サイドバーの幅を 28 列へ戻す(タブのサイズ・pane の数が前回と変わったときだけ)・ずれたタブを知らせる
+--   AdjustPaneSize はタブのアクティブ pane に効くので、サイドバーを一度アクティブにしてから送り、元に戻す。
+--   act.Multiple にまとめると GUI が固まった(ADR 0007)ので、perform_action を 1 つずつ送る(GUI が順に処理する)
+local checked = {} -- tab_id -> "cols x rows / pane 数"
+local warned = {}  -- tab_id -> true(ずれの通知は 1 タブ 1 回)
+local function keep_sidebar_width(window, pane, tab, infos)
+    if not tab or not infos or not sidebar_enabled() then return end
+    local size = tab:get_size()
+    local key = size.cols .. "x" .. size.rows .. "/" .. #infos
+    local id = tab:tab_id()
+    if checked[id] == key then return end
+    checked[id] = key
+    local active
+    for _, i in ipairs(infos) do
+        if i.is_zoomed then return end -- ズーム中は位置が当てにならない
+        if i.is_active then active = i end
+    end
+
+    if not warned[id] and M.tab_overflow(infos, size.cols) > 0 then
+        warned[id] = true
+        window:toast_notification("agents",
+            "このタブは pane の幅がずれています(WezTerm の不具合)。右端が切れたら、タブを作り直してください", nil, 6000)
+    end
+
+    local fix = M.sidebar_width_fix(infos, M.SIDEBAR_COLS)
+    if not fix or not active then return end
+    window:perform_action(act.ActivatePaneByIndex(fix.sidebar_index), pane)
+    window:perform_action(act.AdjustPaneSize({ fix.direction, fix.amount }), pane)
+    window:perform_action(act.ActivatePaneByIndex(active.index), pane)
 end
 
 -- サイドバーの表示/非表示切り替え
@@ -417,7 +560,9 @@ end
 function M.setup()
     wezterm.on("update-status", function(window, pane)
         migrate_sidebars()
-        ensure_sidebar(window)
+        local tab, infos = ensure_sidebar(window)
+        -- 毎回の処理はタブのサイズと前回値の比較だけ(変わったときだけ幅を直す)
+        keep_sidebar_width(window, pane, tab, infos)
         local items = M.collect()
         draw_sidebars(items)
 
