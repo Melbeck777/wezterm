@@ -125,8 +125,8 @@ local att = agents.by_attention({
 check("by_attention order", att[1].pane_id == 5 and att[2].pane_id == 4 and att[3].pane_id == 3 and att[4].pane_id == 2 and att[5].pane_id == 1)
 
 -- sidebar_split_target: サイドバーを差し込む pane(ADR 0007: top_level 分割は使わない)
-local function pi(index, left, top, width, height, sidebar)
-    return { index = index, left = left, top = top, width = width, height = height, sidebar = sidebar }
+local function pi(index, left, top, width, height, sidebar, id)
+    return { index = index, left = left, top = top, width = width, height = height, sidebar = sidebar, id = id or (100 + index) }
 end
 local t = agents.sidebar_split_target({ pi(0, 0, 0, 546, 142) })
 check("split: single pane -> that pane, full height", t and t.index == 0 and t.full == true)
@@ -147,24 +147,69 @@ t = agents.sidebar_split_target({ pi(0, 0, 0, 1000, 30) })
 check("split: fraction at least 0.05", t and t.fraction == 0.05)
 check("split: no panes -> nil", agents.sidebar_split_target({}) == nil)
 
--- sidebar_width_fix: 28 列へ戻す操作(リサイズでサイドバーが広がったとき)
-local f = agents.sidebar_width_fix({ pi(0, 0, 0, 170, 142, true), pi(1, 171, 0, 375, 142) }, 28)
-check("fix: wide sidebar -> Left by 142", f and f.sidebar_index == 0 and f.direction == "Left" and f.amount == 142)
-f = agents.sidebar_width_fix({ pi(0, 0, 0, 10, 142, true), pi(1, 11, 0, 535, 142) }, 28)
-check("fix: narrow sidebar -> Right by 18", f and f.direction == "Right" and f.amount == 18)
-check("fix: 28 -> nil", agents.sidebar_width_fix({ pi(0, 0, 0, 28, 142, true), pi(1, 29, 0, 517, 142) }, 28) == nil)
-check("fix: 29 (±1) -> nil", agents.sidebar_width_fix({ pi(0, 0, 0, 29, 142, true), pi(1, 30, 0, 516, 142) }, 28) == nil)
-check("fix: 27 (±1) -> nil", agents.sidebar_width_fix({ pi(0, 0, 0, 27, 142, true), pi(1, 28, 0, 518, 142) }, 28) == nil)
--- サイドバーが 2 番目以降に並んでいても index を返す
-f = agents.sidebar_width_fix({ pi(0, 40, 0, 506, 142), pi(1, 0, 0, 39, 142, true) }, 28)
-check("fix: sidebar index from info", f and f.sidebar_index == 1 and f.amount == 11)
--- 狭いウィンドウ: 隣との合計の半分まで
-f = agents.sidebar_width_fix({ pi(0, 0, 0, 30, 40, true), pi(1, 31, 0, 19, 40) }, 28)
-check("fix: small window -> at most half", f and f.direction == "Left" and f.amount == 6)
--- 左上だけのサイドバー: 隣(同じ行の右の pane)との合計で考える
-f = agents.sidebar_width_fix({ pi(0, 0, 0, 60, 70, true), pi(1, 61, 0, 246, 70), pi(2, 0, 71, 307, 71), pi(3, 308, 0, 238, 142) }, 28)
-check("fix: partial sidebar -> Left by 32", f and f.direction == "Left" and f.amount == 32)
-check("fix: no sidebar -> nil", agents.sidebar_width_fix({ pi(0, 0, 0, 546, 142) }, 28) == nil)
+-- sidebar_width_plan: 28 列へ戻す手順(ADR 0007)
+local function one(steps, index, dir, amount)
+    return steps ~= nil and #steps == 1 and steps[1].index == index and steps[1].direction == dir and steps[1].amount == amount
+end
+local function two(steps, i1, d1, a1, i2, d2, a2)
+    return steps ~= nil and #steps == 2
+        and steps[1].index == i1 and steps[1].direction == d1 and steps[1].amount == a1
+        and steps[2].index == i2 and steps[2].direction == d2 and steps[2].amount == a2
+end
+local plan = agents.sidebar_width_plan
+-- タブ直下・右側が 1 枚
+check("plan: wide sidebar -> Left 142", one(plan({ pi(0, 0, 0, 170, 142, true), pi(1, 171, 0, 375, 142) }, 28), 0, "Left", 142))
+check("plan: narrow sidebar -> Right 18", one(plan({ pi(0, 0, 0, 10, 142, true), pi(1, 11, 0, 535, 142) }, 28), 0, "Right", 18))
+check("plan: 28 -> nil", plan({ pi(0, 0, 0, 28, 142, true), pi(1, 29, 0, 517, 142) }, 28) == nil)
+check("plan: 29 (±1) -> nil", plan({ pi(0, 0, 0, 29, 142, true), pi(1, 30, 0, 516, 142) }, 28) == nil)
+check("plan: 27 (±1) -> nil", plan({ pi(0, 0, 0, 27, 142, true), pi(1, 28, 0, 518, 142) }, 28) == nil)
+check("plan: sidebar index from info", one(plan({ pi(0, 40, 0, 506, 142), pi(1, 0, 0, 39, 142, true) }, 28), 1, "Left", 11))
+check("plan: small window -> at most half", one(plan({ pi(0, 0, 0, 30, 40, true), pi(1, 31, 0, 19, 40) }, 28), 0, "Left", 6))
+-- 右側が縦に積んだ 1 列(オーナーと子): サイドバーだけ動かす
+check("plan: stacked single column -> sidebar only",
+    one(plan({ pi(0, 0, 0, 170, 142, true), pi(1, 171, 0, 375, 70), pi(2, 171, 71, 375, 71) }, 28), 0, "Left", 142))
+-- 不具合の配置: サイドバー | 左列(上下に分割)| 右列。最大化した直後(WezTerm がサイドバーと左列に半分ずつ配った)
+--   サイドバーを 138 縮め(増えた分は右列へ行く)、左列の境目を 138 右へ動かして左列へ寄せる
+local grown = { pi(0, 0, 0, 166, 142, true), pi(1, 167, 0, 184, 62), pi(2, 167, 63, 184, 79), pi(3, 352, 0, 46, 142) }
+check("plan: 2 columns, grown -> sidebar Left 138 + left column Right 138", two(plan(grown, 28), 0, "Left", 138, 1, "Right", 138))
+-- 元に戻した直後(サイドバーが 1 列まで縮み、左列が残りを受け持った): サイドバーを 27 広げ、左列から 27 取る
+local shrunk = { pi(0, 0, 0, 1, 24, true), pi(1, 2, 0, 89, 12), pi(2, 2, 13, 89, 11), pi(3, 92, 0, 46, 24) }
+check("plan: 2 columns, shrunk -> sidebar Right 27 + left column Left 27", two(plan(shrunk, 28), 0, "Right", 27, 1, "Left", 27))
+-- 右列が狭くて 1 手目で潰れる / 左列が潰れる -> 直さない
+check("plan: right column too narrow -> nil",
+    plan({ pi(0, 0, 0, 1, 24, true), pi(1, 2, 0, 100, 24), pi(2, 103, 0, 20, 24) }, 28) == nil)
+check("plan: collapsed left column -> nil (直さない)",
+    plan({ pi(0, 0, 0, 1, 24, true), pi(1, 2, 0, 1, 12), pi(2, 2, 13, 1, 11), pi(3, 4, 0, 134, 24) }, 28) == nil)
+-- 左列の中が横に割れていても、全幅の pane があればそこから動かす
+check("plan: left column with full-width pane below",
+    two(plan({ pi(0, 0, 0, 100, 142, true), pi(1, 101, 0, 50, 70), pi(2, 152, 0, 50, 70), pi(3, 101, 71, 101, 71),
+        pi(4, 203, 0, 200, 142) }, 28), 0, "Left", 72, 3, "Right", 72))
+-- 左列に全幅の pane が無い(上下とも横に割れて境目がずれている) -> 直さない
+check("plan: left column without full-width pane -> nil",
+    plan({ pi(0, 0, 0, 100, 142, true), pi(1, 101, 0, 50, 70), pi(2, 152, 0, 50, 70), pi(3, 101, 71, 30, 71),
+        pi(4, 132, 71, 70, 71), pi(5, 203, 0, 200, 142) }, 28) == nil)
+-- 3 列以上は分割の入れ子が形から分からない(左寄りだと 2 列目が細る) -> 直さない
+check("plan: 3 columns -> nil",
+    plan({ pi(0, 0, 0, 100, 142, true), pi(1, 101, 0, 100, 142), pi(2, 202, 0, 100, 142), pi(3, 303, 0, 100, 142) }, 28) == nil)
+check("plan: 3 columns shrunk -> nil",
+    plan({ pi(0, 0, 0, 1, 40, true), pi(1, 2, 0, 100, 40), pi(2, 103, 0, 20, 40), pi(3, 124, 0, 40, 40) }, 28) == nil)
+-- タブ直下でないのに記録が無い(左上だけのサイドバー) -> 直さない
+check("plan: partial sidebar without meta -> nil",
+    plan({ pi(0, 0, 0, 60, 70, true), pi(1, 61, 0, 246, 70), pi(2, 0, 71, 307, 71), pi(3, 308, 0, 238, 142) }, 28) == nil)
+-- 左端の pane を割って作ったサイドバー(nested): 割った pane が 1 枚のまま隣にあれば、サイドバーだけ動かす
+local nested = { nested = true, sibling = 11 }
+check("plan: nested -> sidebar only",
+    one(plan({ pi(0, 0, 0, 60, 70, true, 20), pi(1, 61, 0, 246, 70, nil, 11), pi(2, 0, 71, 307, 71, nil, 12),
+        pi(3, 308, 0, 238, 142, nil, 13) }, 28, nested), 0, "Left", 32))
+check("plan: nested, sibling split right afterwards -> nil",
+    plan({ pi(0, 0, 0, 60, 70, true, 20), pi(1, 61, 0, 120, 70, nil, 11), pi(2, 182, 0, 125, 70, nil, 25),
+        pi(3, 0, 71, 307, 71, nil, 12), pi(4, 308, 0, 238, 142, nil, 13) }, 28, nested) == nil)
+check("plan: nested, sibling height changed -> nil",
+    plan({ pi(0, 0, 0, 60, 70, true, 20), pi(1, 61, 0, 246, 35, nil, 11), pi(2, 61, 36, 246, 34, nil, 26),
+        pi(3, 0, 71, 307, 71, nil, 12), pi(4, 308, 0, 238, 142, nil, 13) }, 28, nested) == nil)
+check("plan: nested, sibling gone -> nil",
+    plan({ pi(0, 0, 0, 60, 142, true, 20), pi(1, 61, 0, 246, 142, nil, 30) }, 28, nested) == nil)
+check("plan: no sidebar -> nil", plan({ pi(0, 0, 0, 546, 142) }, 28) == nil)
 
 -- tab_overflow: pane の合計幅がタブの幅を超えている列数(WezTerm の top_level 分割で起きたずれ)
 check("overflow: 574 on 546 -> 28", agents.tab_overflow({ pi(0, 0, 0, 39, 142, true), pi(1, 40, 0, 217, 142), pi(2, 258, 0, 316, 142) }, 546) == 28)
