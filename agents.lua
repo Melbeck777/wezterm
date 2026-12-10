@@ -11,6 +11,7 @@
 --   - AI(LLM)は一切呼ばないので token 消費は 0
 local wezterm = require("wezterm")
 local act = wezterm.action
+local tree = require("sidebar_tree") -- タブ → owner → 子の木(ADR-0009)
 
 local M = {}
 
@@ -111,14 +112,16 @@ local function inspect(p, now)
 end
 
 -- 全ワークスペースのエージェントセッションを収集
+--   並びはウィンドウ → タブ → pane の順(状態では並べ替えない。ADR-0009)。対応待ちの順が要るときは M.by_attention
 local cache = { at = -1, items = {} }
 function M.collect()
     local now = os.time()
     if cache.at == now then return cache.items end -- 同じ秒の中では使い回す
     local list = {}
-    for _, win in ipairs(wezterm.mux.all_windows()) do
+    for window_index, win in ipairs(wezterm.mux.all_windows()) do
         for tab_index, tab in ipairs(win:tabs()) do
-            for _, p in ipairs(tab:panes()) do
+            local tab_title = tab:get_title()
+            for pos, p in ipairs(tab:panes()) do
                 local vars = p:get_user_vars()
                 if vars.agent_sidebar == nil then
                     local state, since
@@ -140,6 +143,11 @@ function M.collect()
                                 since = since,
                                 dir = info.dir,
                                 tab_index = tab_index,
+                                window_index = window_index,
+                                tab_title = tab_title,
+                                pane_id = p:pane_id(),
+                                title = p:get_title(),
+                                pos = pos,
                             })
                         end
                     end
@@ -147,13 +155,27 @@ function M.collect()
             end
         end
     end
+    cache = { at = now, items = list }
+    return list
+end
+
+-- 対応が必要な順(入力待ち → 完了 → 実行中 → 待機、同じ状態なら長く待たせている順)に並べた写し
+function M.by_attention(items)
+    local list = {}
+    for i, it in ipairs(items) do list[i] = it end
     table.sort(list, function(a, b)
         local oa, ob = STATE[a.state].order, STATE[b.state].order
         if oa ~= ob then return oa < ob end
-        return (a.since or math.huge) < (b.since or math.huge) -- 長く待たせている順
+        local sa, sb = a.since or math.huge, b.since or math.huge
+        if sa ~= sb then return sa < sb end
+        return (a.pane_id or 0) < (b.pane_id or 0)
     end)
-    cache = { at = now, items = list }
     return list
+end
+
+-- 木(タブ → owner → 子)。.orchestra.json は sidebar_tree.load が 5 秒に 1 回だけ読む
+function M.groups(items)
+    return tree.build(items, tree.load())
 end
 
 local function invalidate() cache.at = -1 end
@@ -169,19 +191,22 @@ end
 -- 一覧ピッカー(選択でそのペインへジャンプ)
 function M.picker()
     return wezterm.action_callback(function(window, pane)
-        local items = M.collect()
-        if #items == 0 then
+        -- サイドバーと同じ順・同じ名前(ADR-0009)
+        local rows = tree.flatten(M.groups(M.collect()))
+        if #rows == 0 then
             window:toast_notification("agents", "起動中のエージェントはありません", nil, 2000)
             return
         end
-        local choices = {}
-        for i, it in ipairs(items) do
+        local choices, items = {}, {}
+        for i, r in ipairs(rows) do
+            local it = r.item
+            items[i] = it
             local st = STATE[it.state]
             local label = wezterm.format({
                 { Foreground = { Color = st.color } },
                 { Text = string.format("%s %-4s", st.icon, st.label) },
                 "ResetAttributes",
-                { Text = string.format("  %-6s %-24s [%s]  %s", it.name, it.dir, it.workspace, elapsed(it.since)) },
+                { Text = string.format("  %s  %s  [%s]  %s", r.group.title, r.name, it.workspace, elapsed(it.since)) },
             })
             table.insert(choices, { id = tostring(i), label = label })
         end
@@ -200,7 +225,7 @@ end
 -- 対応が必要なセッション(入力待ち→完了の順、古い順)へジャンプ
 function M.next_attention()
     return wezterm.action_callback(function(window, pane)
-        for _, it in ipairs(M.collect()) do
+        for _, it in ipairs(M.by_attention(M.collect())) do
             if (it.state == "waiting" or it.state == "done") and it.pane:pane_id() ~= pane:pane_id() then
                 focus(window, pane, it)
                 return
@@ -226,7 +251,7 @@ local LEFT_MAX_ITEMS = 6  -- これ以上は "+N" にまとめる
 local LEFT_DIR_WIDTH = 14 -- ディレクトリ名の最大幅
 
 function M.left_status()
-    local items = M.collect()
+    local items = M.by_attention(M.collect())
     if #items == 0 then return "" end
     local cells = { { Foreground = { Color = "#7a8288" } }, { Text = " " .. nf.md_robot .. " " .. #items .. "  " } }
     for i, it in ipairs(items) do
@@ -269,7 +294,11 @@ local RESET = "\27[0m"
 local GRAY, TEXT = "#7a8288", "#c8ccd4"
 
 -- サイドバーに表示するテキスト(ANSI カラー付き、改行は \n)を items から組み立てる
-function M.render_sidebar(items, width, now)
+--   上部: 件数・対応待ち(入力待ち + 完了)の数・状態別の数
+--   本体: タブ見出し(タブ番号 + タブ名)→ その下の pane。owner のタブは owner → 子を ├ └ で 1 段下げる(ADR-0009)
+--   idx: sidebar_tree.index の結果(省略時は .orchestra.json を読んだもの)
+local HEAD, TREE_LINE = "#a9b1d6", "#565f89"
+function M.render_sidebar(items, width, now, idx)
     width = width or M.SIDEBAR_COLS
     local inner = math.max(width - 2, 8)
     local lines = {}
@@ -283,28 +312,45 @@ function M.render_sidebar(items, width, now)
             table.insert(summary, ansi_fg(STATE[key].color) .. STATE[key].icon .. " " .. count[key])
         end
     end
+    local attention = (count.waiting or 0) + (count.done or 0)
 
     add(ansi_fg(GRAY) .. " " .. nf.md_robot .. " AI SESSIONS " .. #items .. RESET)
-    add(" " .. table.concat(summary, "  ") .. RESET)
+    if attention > 0 then
+        add(" " .. ansi_fg(STATE.waiting.color) .. STATE.waiting.icon .. " 対応待ち " .. attention .. " 件" .. RESET)
+    else
+        add(" " .. ansi_fg(GRAY) .. "対応待ちなし" .. RESET)
+    end
+    if #summary > 0 then add(" " .. table.concat(summary, "  ") .. RESET) end
     add(ansi_fg("#3b4252") .. " " .. string.rep("─", inner) .. RESET)
     if #items == 0 then
         add(ansi_fg(GRAY) .. "  (セッションなし)" .. RESET)
     end
 
-    -- ワークスペースが複数あるときだけワークスペース名を出す
+    -- ワークスペースが複数あるときだけ見出しにワークスペース名を出す
     local workspaces = {}
     for _, it in ipairs(items) do workspaces[it.workspace] = true end
     local first_ws = next(workspaces)
     local multi_ws = first_ws ~= nil and next(workspaces, first_ws) ~= nil
 
-    for _, it in ipairs(items) do
-        local st = STATE[it.state]
-        local t = elapsed(it.since, now)
-        add(" " .. ansi_fg(st.color) .. st.icon .. " " .. st.label .. RESET
-            .. (t ~= "" and (ansi_fg(GRAY) .. " " .. t .. RESET) or ""))
-        local where = (multi_ws and (it.workspace .. ":") or "") .. "tab" .. (it.tab_index or "?")
-        local dir = wezterm.truncate_right(it.dir ~= "" and it.dir or it.name, math.max(inner - #where - 2, 4))
-        add("   " .. ansi_fg(TEXT) .. dir .. RESET .. " " .. ansi_fg(GRAY) .. where .. RESET)
+    local groups = tree.build(items, idx or tree.load())
+    for _, g in ipairs(groups) do
+        local ws = (multi_ws and g.rows[1]) and (g.rows[1].item.workspace .. ":") or ""
+        local num = ws .. tostring(g.tab_index)
+        add(" " .. ansi_fg(HEAD) .. num .. " " .. wezterm.truncate_right(g.title, math.max(inner - #num - 1, 4)) .. RESET)
+        for _, r in ipairs(g.rows) do
+            local it = r.item
+            local st = STATE[it.state]
+            local t = elapsed(it.since, now)
+            local prefix = r.depth > 0 and ("   " .. ansi_fg(TREE_LINE) .. (r.last and "└ " or "├ ") .. RESET) or "  "
+            local prefix_cols = r.depth > 0 and 5 or 2
+            -- アイコン(1)+ 空白(1)+ 名前 + 経過時間
+            local tail = t ~= "" and (" " .. t) or ""
+            local budget = math.max(inner + 1 - prefix_cols - 2 - #tail, 4)
+            local attn = it.state == "waiting" or it.state == "done"
+            add(prefix .. ansi_fg(st.color) .. st.icon .. " "
+                .. ansi_fg(attn and st.color or TEXT) .. wezterm.truncate_right(r.name, budget) .. RESET
+                .. (tail ~= "" and (ansi_fg(GRAY) .. tail .. RESET) or ""))
+        end
     end
     return table.concat(lines, "\n") .. "\n"
 end

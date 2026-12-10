@@ -55,14 +55,15 @@ pane の差し込みについて(ADR 0005):
 | LEADER w | ワークスペースの切り替え |
 | LEADER $ / LEADER Shift+w | ワークスペースの名前変更 / 新規作成 |
 | LEADER , | ウィンドウ名の変更(タイトルバーに表示。空で Enter なら既定に戻す。下の「ウィンドウ名」) |
+| LEADER . | タブ名の変更(空で Enter なら自動の名前に戻す。下の「タブ名」) |
 | Alt+Enter | フルスクリーン切り替え |
 
 ### AI セッション
 
 | キー | 動作 |
 | --- | --- |
-| LEADER c | セッション一覧から選んでジャンプ |
-| LEADER n | 入力待ち / 完了のセッションへジャンプ |
+| LEADER c | セッション一覧から選んでジャンプ(サイドバーと同じ順・同じ名前) |
+| LEADER n | 入力待ち / 完了のセッションへジャンプ(長く待たせている順) |
 | LEADER b | サイドバーの表示 / 非表示 |
 
 ### その他
@@ -93,12 +94,41 @@ pane の差し込みについて(ADR 0005):
 - **外から名前を出す**: `wezterm cli set-tab-title "名前"`（最初のタブのタブ名として 2 の位置で出る）。`wezterm cli set-window-title` は pane のタイトル出力（OSC 2）ですぐ上書きされるので使わない
 - 名前は GUI プロセスのメモリ上だけ（`wezterm.GLOBAL`）。設定の再読み込みでは残り、WezTerm を再起動すると消える
 
-タブバーの各タブには、タブ名があればタブ名、なければ pane のタイトルを出す。
+## タブ名
+
+タブバーの各タブの名前（実装は `tab_name.lua`）。上から順に、最初にあるものを使う。
+
+1. タブに付けた名前（orchestrator の `set-tab-title`、または `LEADER` + `.` で付けた名前）
+2. アクティブな pane が Claude なら、セッション名（タイトル先頭の ✳・スピナーを除いたもの）
+3. それ以外（シェル・Neovim など）はカレントディレクトリ名。`oil://…` やファイル名は出さない
+
+`LEADER` + `.` で名前を入れて Enter するとその名前、空のまま Enter で自動（2・3）に戻る。Esc は変更しない。
+
+## AI サイドバー
+
+左端のサイドバーには、タブごとに Claude のセッションをまとめて出す（実装は `agents.lua`・`sidebar_tree.lua`、判断は ADR 0009・0010）。
+
+```
+ 󰚩 AI SESSIONS 5
+ 󰂞 対応待ち 2 件              ← 入力待ち + 完了の数
+ 󰦖 2  󰂞 1  󰗠 1  󰒲 1
+ ──────────────────────────
+ 1 wezterm/owner              ← タブ番号 + タブ名
+  󰦖 owner <1m
+   ├ 󰦖 sidebar-overflow <1m    ← owner が分割で起動した子タスク
+   └ 󰂞 sidebar-order 3m
+ 2 手で開いた作業
+  󰗠 手で開いた作業 <1m
+```
+
+- **どの pane がどのタスクか**: orchestrator の記録 `~/Documents/private/todo/.orchestra.json`（`owners.{P}.pane_id`・`tasks.{ID}.pane_id`）を読む（書かない）。載っていない Claude の pane はセッション名を出す。Claude が動いていない pane・未起動のタスクは出さない
+- **並び**: タブは優先順位順（`.orchestra.json` の `priority`: `{"プロジェクト": 数値}`、小さいほど上）→ 無いタブはタブ番号順。タブの中は pane の並び順。状態が変わっても順番は入れ替わらない（状態は色とアイコンで示す）。上のタブバーの並びは変えない
+- **負荷**: `.orchestra.json` を読むのは 5 秒に 1 回まで、中身が変わったときだけ解析する。orchestrator の変更の反映は最大 5 秒遅れる（状態の変化は hooks で即時）
 
 ## テスト
 
 ```sh
-luajit tests/agents_spec.lua && luajit tests/pane_move_spec.lua && luajit tests/keybinds_spec.lua && luajit tests/window_name_spec.lua
+for t in tests/*_spec.lua; do luajit "$t" || break; done
 wezterm --config-file wezterm.lua show-keys --lua > /dev/null   # 設定の読み込み確認
 ```
 

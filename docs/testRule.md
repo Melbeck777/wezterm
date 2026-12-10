@@ -7,6 +7,8 @@ luajit tests/agents_spec.lua
 luajit tests/pane_move_spec.lua
 luajit tests/keybinds_spec.lua
 luajit tests/window_name_spec.lua
+luajit tests/sidebar_tree_spec.lua
+luajit tests/tab_name_spec.lua
 # 設定がエラーなく読み込めるか(再読み込みでエラーが出ないことの代替確認)
 wezterm --config-file wezterm.lua show-keys --lua > /dev/null
 ```
@@ -21,9 +23,14 @@ busted / luacheck / stylua は使っていない(未導入)。シェルスクリ
   (`act.Foo(args)` は `{ name = "Foo", args = args }`、`action_callback` は `{ name = "callback" }` を返す)。
 - WezTerm の実体(pane・tab・mux)に触る部分は薄くし、判定ロジックは純粋関数に分けてテストする
   (例: `pane_move.neighbor` は座標の表だけを受け取る)。
+- `.orchestra.json` を読むテストは `sidebar_tree.ORCH_PATH` を存在しないパスにするか、`render_sidebar` に `sidebar_tree.index(...)` を渡す(実ファイルを読まない)。
 - キーを追加・変更したら `tests/keybinds_spec.lua` に存在確認を足す。重複チェックは自動で全キーにかかる。
 
 ## テストで確かめられないもの
+
+- worktree で `wezterm --config-file wezterm.lua show-keys` を実行すると、`require` が `~/.config/wezterm`(本体)のモジュールを読むことがある
+  (新しいキーが出ない)。worktree を確かめるときは下の「別プロセスで開く」と同じラッパー(package.path の先頭に worktree)を `--config-file` に渡す。
+  設定がエラーになると show-keys は黙って既定のキーを出すので、追加したキーが一覧にあるかで確かめる。
 
 - 実際の pane の移動やキー入力は GUI が必要なので、`wezterm cli spawn --new-window` で作ったテスト用ウィンドウで
   確認し、終わったら `wezterm cli kill-pane` で閉じる。ユーザが使っている pane には触らない。

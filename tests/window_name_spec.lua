@@ -44,12 +44,6 @@ check("resolve trims value", wn.resolve("  my window  ", nil, nil) == "my window
 check("resolve none -> nil", wn.resolve(nil, nil, nil) == nil)
 check("resolve all blank -> nil", wn.resolve("", "  ", "") == nil)
 
--- tab_label: タブ名があればタブ名、なければ pane タイトル
-check("tab_label uses tab title", wn.tab_label("task-1", "zsh") == "task-1")
-check("tab_label empty tab title -> pane", wn.tab_label("", "zsh") == "zsh")
-check("tab_label blank tab title -> pane", wn.tab_label("  ", "zsh") == "zsh")
-check("tab_label nil tab title -> pane", wn.tab_label(nil, "zsh") == "zsh")
-check("tab_label both nil -> empty string", wn.tab_label(nil, nil) == "")
 
 -- normalize_input: nil=変更なし / ""=消去 / それ以外は trim
 check("normalize nil -> nil", wn.normalize_input(nil) == nil)

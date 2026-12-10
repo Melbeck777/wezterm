@@ -9,7 +9,9 @@ WezTerm の設定リポジトリ。`~/.config/wezterm` はこのリポジトリ�
 | --- | --- |
 | `wezterm.lua` | エントリポイント。見た目(フォント・色・タブ)、LEADER(Cmd+q)、各モジュールの `setup()` 呼び出し |
 | `keybinds.lua` | キー割り当て(`keys`)とキーテーブル(`key_tables`)。動作の中身は各モジュールの関数を呼ぶだけにする |
-| `agents.lua` | AI エージェントセッションの状態管理・一覧(ピッカー / 右ステータス / 左サイドバー)。ADR 0001・0002 |
+| `agents.lua` | AI エージェントセッションの状態管理・一覧(ピッカー / 右ステータス / 左サイドバー)。ADR 0001・0002・0009 |
+| `sidebar_tree.lua` | サイドバーの木(タブ → owner → 子)の組み立て・並び順。`.orchestra.json` を 5 秒に 1 回読む(書かない)。ADR 0009・0010 |
+| `tab_name.lua` | タブバーのタブ名(付けた名前 → Claude のセッション名 → ディレクトリ名)と LEADER+. の名前変更 |
 | `window_name.lua` | ウィンドウ名。`format-window-title` でネイティブのタイトルバーに表示、LEADER+, で変更、タブにタブ名を出す判定。ADR 0004 |
 | `pane_move.lua` | pane の入れ替え・別タブ / ウィンドウへの移動。サイドバーは固定。ADR 0003。差し込み(切り取り→貼り付け)。ADR 0005 |
 | `scripts/agent-sidebar.sh` | サイドバー pane で動くプロセス(入力待ちのみ。描画は agents.lua) |
@@ -23,8 +25,10 @@ WezTerm の設定リポジトリ。`~/.config/wezterm` はこのリポジトリ�
 
 ```
 wezterm.lua ──require──> agents.lua      (setup: update-status / window-resized / user-var-changed)
+     │       │    └─require──> sidebar_tree.lua(木の組み立て・.orchestra.json の読み込み)
+     │       ├─require──> tab_name.lua   (format-tab-title から for_tab。agents.title_state を関数内で require)
      │       ├─require──> pane_move.lua  (setup: update-status でサイドバーの位置を見張る)
-     │       └─require──> window_name.lua (setup: format-window-title。format-tab-title から tab_label も使う)
+     │       └─require──> window_name.lua (setup: format-window-title。format-window-title)
      └─require──> keybinds.lua ──> agents.lua / pane_move.lua / window_name.lua の関数をキーに割り当てる
 pane_move.lua ──background_child_process──> scripts/pane-move.sh ──> wezterm cli
 pane_move.lua ──> agents.is_sidebar()(サイドバーを入れ替えの対象から外す)
