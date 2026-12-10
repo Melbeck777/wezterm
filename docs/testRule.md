@@ -31,3 +31,9 @@ busted / luacheck / stylua は使っていない(未導入)。シェルスクリ
   `wezterm --config-file <dir>/wezterm.lua start --always-new-process`。`<dir>/wezterm.lua` は package.path の先頭に worktree を足して
   worktree の wezterm.lua を dofile するラッパーにし、**同じ `<dir>` に `scripts -> <worktree>/scripts` の symlink を置く**
   (`wezterm.config_dir` が `<dir>` になり、サイドバーのスクリプトが見つからないとサイドバー pane が作られては消えて点滅する)。
+- リサイズ後の表示(サイドバー幅・はみ出し)は、ラッパーに `user-var-changed` のテスト用ハンドラを足して確かめる
+  (例: `test_resize=<w>x<h>` で `window:set_inner_size`、`test_fs` で `window:toggle_fullscreen()`、`test_dump` で `tab:get_size()` と pane の合計幅をログに出す)。
+  値は テスト用 GUI の zsh に `wezterm cli send-text` で `printf '\033]1337;SetUserVar=...'` を送って渡す。cli には必ず `WEZTERM_UNIX_SOCKET=<テスト用 GUI のソケット>` を付ける。
+  確認の目安: 各タブで `left_col + cols` の最大がウィンドウの列数以下、`tab:get_size().cols` と pane の合計幅が一致、サイドバー(title が `agents`)が 28±1 列。
+- テスト用ハンドラで `act.Multiple` に `ActivatePaneByIndex` を複数入れると、WezTerm 20240203 の GUI が CPU 90% 超で固まり cli も応答しなくなる(ADR 0007)。
+  使わない。固まったらテスト用 GUI のプロセスだけを kill し、`~/.local/share/wezterm/gui-sock-<pid>` も消す。
