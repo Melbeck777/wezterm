@@ -80,11 +80,11 @@ return {
         { key = "r",     mods = "LEADER",     action = act.SplitHorizontal({ domain = "CurrentPaneDomain" }) },
         -- Paneを閉じる leader + x
         { key = "x",     mods = "LEADER",     action = act({ CloseCurrentPane = { confirm = true } }) },
-        -- Pane移動 leader + hlkj
-        { key = "h",     mods = "LEADER",     action = act.ActivatePaneDirection("Left") },
-        { key = "l",     mods = "LEADER",     action = act.ActivatePaneDirection("Right") },
-        { key = "k",     mods = "LEADER",     action = act.ActivatePaneDirection("Up") },
-        { key = "j",     mods = "LEADER",     action = act.ActivatePaneDirection("Down") },
+        -- Pane移動 leader + hlkj(隣がサイドバーなら移らない。ADR 0008)
+        { key = "h",     mods = "LEADER",     action = pane_move.focus_direction("Left") },
+        { key = "l",     mods = "LEADER",     action = pane_move.focus_direction("Right") },
+        { key = "k",     mods = "LEADER",     action = pane_move.focus_direction("Up") },
+        { key = "j",     mods = "LEADER",     action = pane_move.focus_direction("Down") },
         -- Pane選択
         { key = "[",     mods = "CTRL|SHIFT", action = act.PaneSelect },
         -- 選択中のPaneのみ表示
@@ -143,10 +143,10 @@ return {
             { key = "Enter", action = "PopKeyTable" },
         },
         activate_pane = {
-            { key = "h", action = act.ActivatePaneDirection("Left") },
-            { key = "l", action = act.ActivatePaneDirection("Right") },
-            { key = "k", action = act.ActivatePaneDirection("Up") },
-            { key = "j", action = act.ActivatePaneDirection("Down") },
+            { key = "h", action = pane_move.focus_direction("Left") },
+            { key = "l", action = pane_move.focus_direction("Right") },
+            { key = "k", action = pane_move.focus_direction("Up") },
+            { key = "j", action = pane_move.focus_direction("Down") },
         },
         -- Paneの移動先 Super + m
         move_pane = {

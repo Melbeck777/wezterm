@@ -71,7 +71,14 @@ check("insert_pending: Escape だけ(他のキーは普段どおり)", ip and #i
 -- 既存のバインドを壊していない
 check("Super+t は新規タブのまま", find(kb.keys, "t", "SUPER").action.name == "table")
 check("Super+c はコピーのまま", find(kb.keys, "c", "SUPER").action.name == "CopyTo")
-check("LEADER+h は pane 移動のまま", find(kb.keys, "h", "LEADER").action.name == "ActivatePaneDirection")
+-- フォーカスの方向移動: サイドバーを飛ばす callback に置き換え(ADR 0008)
+for _, key in ipairs({ "h", "j", "k", "l" }) do
+    local b = find(kb.keys, key, "LEADER")
+    check("LEADER+" .. key .. " はサイドバーを飛ばす移動(callback)", b and b.action.name == "callback")
+    local ap = kb.key_tables.activate_pane
+    check("activate_pane: " .. key .. " もサイドバーを飛ばす移動(callback)", ap and find(ap, key) and find(ap, key).action.name == "callback")
+end
+check("Ctrl+Shift+[ は PaneSelect のまま(マウス・PaneSelect は塞がない)", find(kb.keys, "[", "CTRL|SHIFT").action.name == "PaneSelect")
 
 -- ウィンドウ名(ADR 0004)
 local wn = find(kb.keys, ",", "LEADER")

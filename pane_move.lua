@@ -2,6 +2,8 @@
 --   Super+h/j/k/l : 隣の pane と位置・大きさを入れ替える(フォーカスは自分について行く)
 --   Super+s       : PaneSelect のラベルで選んだ pane と入れ替える
 --   Super+m → t/w : 一覧から選んだタブ / ウィンドウへ移す(新しいタブ / ウィンドウも可)
+-- フォーカスの方向移動(ADR 0008)
+--   LEADER+h/j/k/l, LEADER+a → h/j/k/l : 隣がサイドバーなら移らない(マウス・PaneSelect では今までどおり入れる)
 -- pane の差し込み(ADR 0005)
 --   LEADER+i      : 今の pane を切り取る(右ステータスに「✂ 移動待ち」)
 --   相手へ移動して LEADER+i → h/j/k/l : 相手の 左/下/上/右 に差し込む(相手を半分に割る)
@@ -27,10 +29,10 @@ local function overlap(a1, al, b1, bl)
     return math.max(0, math.min(a1 + al, b1 + bl) - math.max(a1, b1))
 end
 
--- dir 方向の隣の pane を返す。サイドバーしか無い・端にいるときは nil
+-- dir 方向で一番近い隣の pane の info を返す(サイドバーも含む)。端にいるときは nil
 --   infos: { { id, left, top, width, height, sidebar } ... }(セル単位)
 --   dir  : "Left" | "Right" | "Up" | "Down"
-function M.neighbor(infos, active_id, dir)
+function M.nearest(infos, active_id, dir)
     local me
     for _, p in ipairs(infos) do
         if p.id == active_id then me = p end
@@ -57,8 +59,21 @@ function M.neighbor(infos, active_id, dir)
             end
         end
     end
+    return best
+end
+
+-- dir 方向の隣の pane の id を返す。サイドバーしか無い・端にいるときは nil
+function M.neighbor(infos, active_id, dir)
+    local best = M.nearest(infos, active_id, dir)
     if not best or best.sidebar then return nil end
     return best.id
+end
+
+-- フォーカスの方向移動(LEADER h/j/k/l)を止めるか: dir 方向の一番近い隣がサイドバーなら true(ADR 0008)
+--   端・普通の pane なら false(ActivatePaneDirection に任せる。端なら WezTerm 側で何も起きない)
+function M.focus_blocked(infos, active_id, dir)
+    local best = M.nearest(infos, active_id, dir)
+    return best ~= nil and best.sidebar == true
 end
 
 -- サイドバーが左端以外に動いていたら { sidebar = id, occupant = 左端にいる pane の id } を返す
@@ -192,6 +207,16 @@ function M.swap_direction(dir)
         if not tab then return end
         local target = M.neighbor(infos_of(tab), pane:pane_id(), dir)
         if target then run("swap", pane:pane_id(), target) end
+    end)
+end
+
+-- LEADER h/j/k/l・LEADER a → h/j/k/l: 隣がサイドバーなら何もしない。それ以外は ActivatePaneDirection
+--   (ズーム中の扱い・隣が複数あるときの選び方は WezTerm のまま。ADR 0008)
+function M.focus_direction(dir)
+    return wezterm.action_callback(function(window, pane)
+        local tab = pane:tab()
+        if tab and M.focus_blocked(infos_of(tab), pane:pane_id(), dir) then return end
+        window:perform_action(act.ActivatePaneDirection(dir), pane)
     end)
 end
 
