@@ -46,6 +46,7 @@ agents.lua ──(update-status 内で遅延 require)──> pane_move.status_la
 - サイドバーの作成と幅(ADR 0007): agents.lua の `update-status` が、アクティブなタブにサイドバーが無ければ左上の pane を通常の分割で左に割って作る
   (top_level 分割は WezTerm 20240203 の不具合でタブの幅がずれ、次のリサイズで右端がはみ出すので使わない)。
   続けて「タブのサイズ・pane の数」を前回値と比べ、変わったときだけ幅を確かめ、28 列からずれていれば
-  `ActivatePaneByIndex(サイドバー)` → `AdjustPaneSize` → `ActivatePaneByIndex(元の pane)` を `perform_action` で 1 つずつ送る
+  `sidebar_width_plan` の手順(サイドバー、右側が 2 列なら続けて左の列の pane)ごとに `ActivatePaneByIndex` → `AdjustPaneSize` を送り、
+  最後に `ActivatePaneByIndex(元の pane)` を `perform_action` で 1 つずつ送る。右側が 3 列以上のタブなど、直すと列が潰れうる形は直さない
   (`act.Multiple` にまとめると GUI が固まる)。pane の合計幅が `tab:get_size()` を超えるタブは 1 回だけトーストで知らせる。
   毎回の負荷はアクティブなタブの `get_size()` と文字列比較だけ。
