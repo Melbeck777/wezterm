@@ -369,33 +369,104 @@ function M.sidebar_split_target(infos)
     return { index = target.index, full = target.height >= bottom, fraction = fraction }
 end
 
--- サイドバーの幅を want 列へ戻す操作(純粋関数)。戻り値: { sidebar_index, direction, amount } / 直さなくてよければ nil
---   WezTerm はウィンドウが広がった差分を横分割の左右に半分ずつ配るので、リサイズのたびにサイドバーが広がる(ADR 0007)
---   ±1 列は許す(毎回動かさないため)。隣が狭いときはサイドバーを隣との合計の半分までにする
-function M.sidebar_width_fix(infos, want)
+-- サイドバーの幅を want 列へ戻す手順(純粋関数)
+--   戻り値: { { index, direction, amount }, ... }(上から順に「その pane をアクティブにして AdjustPaneSize」)/ 直さないなら nil
+--   meta: サイドバーの作り方(ensure_sidebar が記録)。{ nested = true, sibling = <割った pane の id> } / nil = タブ直下(従来の作り方)
+--
+--   WezTerm 20240203 の動き(ADR 0007。テスト用 GUI のログで確認):
+--   - ウィンドウのリサイズの増減は、サイドバーと「その右側の一番左の pane」が半分ずつ受け持つ(右側の他の列は変わらない)
+--   - サイドバーの境目を AdjustPaneSize で動かすと、増減は右側の「一番右の pane」に行く
+--   そのままだと、広げたときに右の列へ渡した分を、縮めたときに WezTerm が一番左の列から削り、左の列が 1 列に潰れる。
+--   なので右側が 2 列のときは、続けて左の列の境目を同じだけ動かし、増減を一番左の列に寄せる(縮めても元に戻る)。
+--   右側が 3 列以上のときは直さない(下のコメント)。
+--   境目を確実に動かせない形(左の列に全幅の pane が無い・割った pane がさらに割られた等)や、直すと pane が
+--   MIN_PANE_COLS 列より狭くなるときは直さない(補正を控える)。±1 列は許す(毎回動かさないため)。サイドバーは右側との合計の半分まで
+local MIN_PANE_COLS = 10 -- 直した結果、どの pane もこれより狭くしない
+local function step(index, delta)
+    return { index = index, direction = delta > 0 and "Right" or "Left", amount = math.abs(delta) }
+end
+
+function M.sidebar_width_plan(infos, want, meta)
     local sb
+    local others = {}
     for _, p in ipairs(infos) do
-        if p.sidebar then sb = p; break end
+        if p.sidebar then sb = sb or p else table.insert(others, p) end
     end
-    if not sb then return nil end
-    local right_edge = sb.left + sb.width
-    -- サイドバーと同じ分割に属する幅: 同じ高さの隣 pane があればそれとの合計(左上だけのサイドバー)、無ければタブの右端まで
-    local avail
+    if not sb or #others == 0 then return nil end
+    local rest_left = sb.left + sb.width + 1
+    local function rows_overlap(p) return p.top < sb.top + sb.height and sb.top < p.top + p.height end
+
+    if meta and meta.nested then
+        -- 左端の pane を割って作ったサイドバー: 割った pane(sibling)が 1 枚のまま隣にあるときだけ直す
+        local sib
+        for _, p in ipairs(others) do
+            if p.id == meta.sibling then sib = p end
+        end
+        if not sib or sib.left ~= rest_left or sib.top ~= sb.top or sib.height ~= sb.height then return nil end
+        for _, p in ipairs(others) do
+            -- サイドバーより後にできた pane が sibling のすぐ右にある = sibling が右に割られたかもしれない
+            if p.id and sb.id and p.id > sb.id and p.left == sib.left + sib.width + 1 and rows_overlap(p) then return nil end
+        end
+        local target = math.min(want, math.floor((sb.width + sib.width) / 2))
+        local d = target - sb.width
+        if math.abs(d) <= 1 or sib.width - d < MIN_PANE_COLS then return nil end
+        return { step(sb.index, d) }
+    end
+
+    -- タブ直下のサイドバー: 左端・全高で、他の pane はすべて右側にある
+    local bottom, right = 0, 0
     for _, p in ipairs(infos) do
-        if p.left == right_edge + 1 and p.top == sb.top and p.height == sb.height then
-            avail = sb.width + 1 + p.width
-            break
+        bottom = math.max(bottom, p.top + p.height)
+        right = math.max(right, p.left + p.width)
+    end
+    if sb.left ~= 0 or sb.top ~= 0 or sb.height < bottom then return nil end
+    for _, p in ipairs(others) do
+        if p.left < rest_left then return nil end
+    end
+    local target = math.min(want, math.floor((right - sb.left - 1) / 2))
+    local d = target - sb.width
+    if math.abs(d) <= 1 then return nil end
+
+    -- 右側の縦の切れ目(上から下までどの pane も跨いでいない区切りの列)
+    local cuts, seen = {}, {}
+    for _, p in ipairs(others) do
+        local s = p.left - 1
+        if p.left > rest_left and not seen[s] then
+            seen[s] = true
+            local crossed = false
+            for _, q in ipairs(others) do
+                if q.left <= s and s <= q.left + q.width - 1 then crossed = true; break end
+            end
+            if not crossed then table.insert(cuts, s) end
         end
     end
-    if not avail then
-        local max_right = right_edge
-        for _, p in ipairs(infos) do max_right = math.max(max_right, p.left + p.width) end
-        avail = max_right - sb.left
+
+    if #cuts == 0 then
+        -- 1 列: どの pane も右側の全幅(縦に積んだだけ)なら、増減はそのまま全 pane に行く
+        for _, p in ipairs(others) do
+            if p.left ~= rest_left or p.left + p.width ~= right then return nil end
+            if p.width - d < MIN_PANE_COLS then return nil end
+        end
+        return { step(sb.index, d) }
     end
-    local target = math.min(want, math.floor((avail - 1) / 2))
-    local delta = target - sb.width
-    if math.abs(delta) <= 1 then return nil end
-    return { sidebar_index = sb.index, direction = delta > 0 and "Right" or "Left", amount = math.abs(delta) }
+    -- 3 列以上は直さない: 分割の入れ子が右寄り(H[左列, H[2 列目, 3 列目]])なら 2 手目で戻せるが、
+    -- 左寄り(H[H[左列, 2 列目], 3 列目])だと 2 手目が 2 列目から取り、2 列目が細っていく。形からは見分けられない
+    -- (テスト用 GUI で確認。直さなければ origin/main と同じく、サイドバーは広がっても元の大きさに戻せば戻る)
+    if #cuts >= 2 then return nil end
+    -- 2 列: 左の列に全幅の pane(その列の中では縦にしか割られていない)があれば、そこから境目を動かせる
+    local col_width = cuts[1] - rest_left
+    local leaf
+    for _, p in ipairs(others) do
+        if p.left == rest_left and p.width == col_width then leaf = leaf or p end
+    end
+    if not leaf then return nil end
+    -- 左の列は最終的に d だけ増減する(d > 0 で減る)
+    if col_width - d < MIN_PANE_COLS then return nil end
+    -- 1 手目で一番右の pane が一時的に d だけ増減する
+    for _, p in ipairs(others) do
+        if p.left + p.width == right and p.width - d < MIN_PANE_COLS then return nil end
+    end
+    return { step(sb.index, d), step(leaf.index, -d) }
 end
 
 -- pane の合計幅がタブの幅を超えている列数(純粋関数)。top_level 分割で一度ずれたタブは Lua からは直せない(ADR 0007)
@@ -418,6 +489,7 @@ local function pane_infos(tab)
             is_active = i.is_active,
             is_zoomed = i.is_zoomed,
             pane = i.pane,
+            id = i.pane:pane_id(),
             sidebar = is_sidebar(i.pane),
         })
     end
@@ -454,13 +526,20 @@ local function ensure_sidebar(window)
     end)
     if ok and new_pane then
         remember_sidebar(new_pane)
+        -- pane が 1 つだけのタブを割ったサイドバーはタブ直下になる(記録しない)。
+        -- pane が複数あるタブでは割った pane と組になる(幅の直し方が違うので覚えておく。sidebar_width_plan)
+        if #others > 1 then
+            local meta = wezterm.GLOBAL.agent_sidebar_meta or {}
+            meta[tostring(new_pane:pane_id())] = { nested = true, sibling = infos[target.index + 1].id }
+            wezterm.GLOBAL.agent_sidebar_meta = meta
+        end
         active:activate() -- フォーカスは元のペインに戻す
     end
     return tab, infos
 end
 
 -- サイドバーの幅を 28 列へ戻す(タブのサイズ・pane の数が前回と変わったときだけ)・ずれたタブを知らせる
---   AdjustPaneSize はタブのアクティブ pane に効くので、サイドバーを一度アクティブにしてから送り、元に戻す。
+--   AdjustPaneSize はタブのアクティブ pane に効くので、手順ごとに対象の pane を一度アクティブにしてから送り、最後に元に戻す。
 --   act.Multiple にまとめると GUI が固まった(ADR 0007)ので、perform_action を 1 つずつ送る(GUI が順に処理する)
 local checked = {} -- tab_id -> "cols x rows / pane 数"
 local warned = {}  -- tab_id -> true(ずれの通知は 1 タブ 1 回)
@@ -483,10 +562,16 @@ local function keep_sidebar_width(window, pane, tab, infos)
             "このタブは pane の幅がずれています(WezTerm の不具合)。右端が切れたら、タブを作り直してください", nil, 6000)
     end
 
-    local fix = M.sidebar_width_fix(infos, M.SIDEBAR_COLS)
-    if not fix or not active then return end
-    window:perform_action(act.ActivatePaneByIndex(fix.sidebar_index), pane)
-    window:perform_action(act.AdjustPaneSize({ fix.direction, fix.amount }), pane)
+    local meta
+    for _, i in ipairs(infos) do
+        if i.sidebar then meta = (wezterm.GLOBAL.agent_sidebar_meta or {})[tostring(i.id)]; break end
+    end
+    local steps = M.sidebar_width_plan(infos, M.SIDEBAR_COLS, meta)
+    if not steps or not active then return end
+    for _, st in ipairs(steps) do
+        window:perform_action(act.ActivatePaneByIndex(st.index), pane)
+        window:perform_action(act.AdjustPaneSize({ st.direction, st.amount }), pane)
+    end
     window:perform_action(act.ActivatePaneByIndex(active.index), pane)
 end
 
