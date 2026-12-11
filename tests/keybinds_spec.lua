@@ -76,6 +76,8 @@ check("LEADER+h は pane 移動のまま", find(kb.keys, "h", "LEADER").action.n
 -- ウィンドウ名(ADR 0004)
 local wn = find(kb.keys, ",", "LEADER")
 check("LEADER+, はウィンドウ名の入力(PromptInputLine)", wn and wn.action.name == "PromptInputLine")
+local tn = find(kb.keys, ".", "LEADER")
+check("LEADER+. はタブ名の入力(PromptInputLine)", tn and tn.action.name == "PromptInputLine")
 check("LEADER+$ はワークスペース名変更のまま", find(kb.keys, "$", "LEADER").action.name == "PromptInputLine")
 
 if failed > 0 then

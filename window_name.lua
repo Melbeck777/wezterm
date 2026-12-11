@@ -29,11 +29,6 @@ function M.resolve(explicit_name, first_tab_title, workspace)
     return present(explicit_name) or present(first_tab_title) or present(workspace)
 end
 
--- タブバーに出す文字列(純粋関数)。タブ名があればタブ名、なければ pane のタイトル
-function M.tab_label(tab_title, pane_title)
-    return present(tab_title) or pane_title or ""
-end
-
 -- 入力プロンプトの値を整形(純粋関数)
 --   nil(Esc) -> nil(変更なし) / 空・空白だけ -> ""(名前を消す) / それ以外 -> 前後の空白を削った文字列
 function M.normalize_input(line)
