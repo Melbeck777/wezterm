@@ -359,6 +359,32 @@ local function sidebar_enabled()
     return wezterm.GLOBAL.agent_sidebar_disabled ~= true
 end
 
+-- サイドバーを作ってよいか(純粋関数)。history = そのタブでサイドバーを作った時刻(秒)のリスト
+--   作ったサイドバーがすぐ終了する(スクリプトが無い・落ちる)と、update-status のたびに作り直して画面全体がちらつく
+--   (try-pr.sh の試し用ウィンドウで 15 秒に 1725 回)。直近 SIDEBAR_RETRY_WINDOW 秒に SIDEBAR_RETRY_MAX 回作っていたら、古いものが窓から外れるまで作らない
+--   戻り値: 作ってよいか, 直近の履歴(古いものを捨てたもの)
+M.SIDEBAR_RETRY_MAX = 3
+M.SIDEBAR_RETRY_WINDOW = 10
+function M.sidebar_create_allowed(history, now)
+    local recent = {}
+    for _, t in ipairs(history or {}) do
+        if now - t < M.SIDEBAR_RETRY_WINDOW then table.insert(recent, t) end
+    end
+    return #recent < M.SIDEBAR_RETRY_MAX, recent
+end
+
+-- サイドバーのスクリプトがあるか(起動中は変わらないので 1 回だけ確かめる)
+--   wezterm.config_dir は設定ファイルのあるディレクトリ。別の場所のラッパーから読ませると scripts/ が無い
+local script_ok
+local function sidebar_script_ok()
+    if script_ok == nil then
+        local f = io.open(SIDEBAR_SCRIPT, "r")
+        script_ok = f ~= nil
+        if f then f:close() else wezterm.log_warn("agents: サイドバーのスクリプトがありません: " .. SIDEBAR_SCRIPT) end
+    end
+    return script_ok
+end
+
 local function remember_sidebar(p)
     local known = wezterm.GLOBAL.agent_sidebar_panes or {}
     known[tostring(p:pane_id())] = true
@@ -423,7 +449,8 @@ end
 --   - ウィンドウのリサイズの増減は、サイドバーと「その右側の一番左の pane」が半分ずつ受け持つ(右側の他の列は変わらない)
 --   - サイドバーの境目を AdjustPaneSize で動かすと、増減は右側の「一番右の pane」に行く
 --   そのままだと、広げたときに右の列へ渡した分を、縮めたときに WezTerm が一番左の列から削り、左の列が 1 列に潰れる。
---   なので右側が 2 列のときは、続けて左の列の境目を同じだけ動かし、増減を一番左の列に寄せる(縮めても元に戻る)。
+--   なので右側が 2 列のときは、左の列の境目も同じだけ逆に動かし、増減を一番左の列に寄せる(縮めても元に戻る)。
+--   2 手の順は、どの手でも右の列が狭くならないように選ぶ。
 --   右側が 3 列以上のときは直さない(下のコメント)。
 --   境目を確実に動かせない形(左の列に全幅の pane が無い・割った pane がさらに割られた等)や、直すと pane が
 --   MIN_PANE_COLS 列より狭くなるときは直さない(補正を控える)。±1 列は許す(毎回動かさないため)。サイドバーは右側との合計の半分まで
@@ -508,11 +535,12 @@ function M.sidebar_width_plan(infos, want, meta)
     if not leaf then return nil end
     -- 左の列は最終的に d だけ増減する(d > 0 で減る)
     if col_width - d < MIN_PANE_COLS then return nil end
-    -- 1 手目で一番右の pane が一時的に d だけ増減する
-    for _, p in ipairs(others) do
-        if p.left + p.width == right and p.width - d < MIN_PANE_COLS then return nil end
-    end
-    return { step(sb.index, d), step(leaf.index, -d) }
+    -- 右の列が途中で狭くならない順に動かす(右の列は最後に元の幅へ戻る):
+    --   サイドバーを縮める(d < 0): サイドバー → 右の列が広がる → 左の列の境目を右へ(右の列から左の列へ)
+    --   サイドバーを広げる(d > 0): 左の列の境目を左へ(左の列から右の列へ) → サイドバー → 右の列が戻る
+    --   (以前はいつもサイドバーから動かし、d > 0 で右の列が一時的に d 列減るため、右の列が狭いと直せずサイドバーが 1 列のまま残った)
+    if d < 0 then return { step(sb.index, d), step(leaf.index, -d) } end
+    return { step(leaf.index, -d), step(sb.index, d) }
 end
 
 -- pane の合計幅がタブの幅を超えている列数(純粋関数)。top_level 分割で一度ずれたタブは Lua からは直せない(ADR 0007)
@@ -543,6 +571,7 @@ local function pane_infos(tab)
 end
 
 -- アクティブタブにサイドバーが無ければ左端に差し込む/不要なら閉じる。そのタブと pane 一覧を返す
+local giveup = {} -- tab_id -> true(作り直しを控えたことを知らせた。1 タブ 1 回)
 local function ensure_sidebar(window)
     local tab = window:mux_window():active_tab()
     if not tab then return nil, nil end
@@ -562,6 +591,21 @@ local function ensure_sidebar(window)
 
     local target = M.sidebar_split_target(others)
     if not target then return tab, infos end
+    if not sidebar_script_ok() then return tab, infos end
+    local tries = wezterm.GLOBAL.agent_sidebar_tries or {}
+    local tab_key = tostring(tab:tab_id())
+    local allowed, recent = M.sidebar_create_allowed(tries[tab_key], os.time())
+    if not allowed then
+        if not giveup[tab_key] then
+            giveup[tab_key] = true
+            wezterm.log_warn("agents: サイドバーがすぐ終了するため、タブ " .. tab_key .. " では作り直しを控えます")
+            window:toast_notification("agents", "サイドバーがすぐ終了するため、作り直しを控えています(10 秒に 3 回まで)", nil, 6000)
+        end
+        return tab, infos
+    end
+    table.insert(recent, os.time())
+    tries[tab_key] = recent
+    wezterm.GLOBAL.agent_sidebar_tries = tries
     local active = tab:active_pane()
     local ok, new_pane = pcall(function()
         return infos[target.index + 1].pane:split({
