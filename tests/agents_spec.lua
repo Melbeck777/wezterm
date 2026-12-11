@@ -124,12 +124,22 @@ check("plan: stacked single column -> sidebar only",
 --   サイドバーを 138 縮め(増えた分は右列へ行く)、左列の境目を 138 右へ動かして左列へ寄せる
 local grown = { pi(0, 0, 0, 166, 142, true), pi(1, 167, 0, 184, 62), pi(2, 167, 63, 184, 79), pi(3, 352, 0, 46, 142) }
 check("plan: 2 columns, grown -> sidebar Left 138 + left column Right 138", two(plan(grown, 28), 0, "Left", 138, 1, "Right", 138))
--- 元に戻した直後(サイドバーが 1 列まで縮み、左列が残りを受け持った): サイドバーを 27 広げ、左列から 27 取る
+-- 元に戻した直後(サイドバーが 1 列まで縮み、左列が残りを受け持った): 先に左列の境目を 27 左へ(右列が一時的に広がる)、
+--   次にサイドバーを 27 広げる(右列から戻る)。どの手でも右列は狭くならない
 local shrunk = { pi(0, 0, 0, 1, 24, true), pi(1, 2, 0, 89, 12), pi(2, 2, 13, 89, 11), pi(3, 92, 0, 46, 24) }
-check("plan: 2 columns, shrunk -> sidebar Right 27 + left column Left 27", two(plan(shrunk, 28), 0, "Right", 27, 1, "Left", 27))
--- 右列が狭くて 1 手目で潰れる / 左列が潰れる -> 直さない
-check("plan: right column too narrow -> nil",
-    plan({ pi(0, 0, 0, 1, 24, true), pi(1, 2, 0, 100, 24), pi(2, 103, 0, 20, 24) }, 28) == nil)
+check("plan: 2 columns, shrunk -> left column Left 27 + sidebar Right 27", two(plan(shrunk, 28), 1, "Left", 27, 0, "Right", 27))
+-- 2026-12-11 22:20 の不具合: 右列が 25 列と狭いと、以前は「1 手目で右列が潰れる」として直さず、サイドバーが 1 列のまま残った
+--   (sidebar-focus の子の測定: 1:28 0:25 3:25 2:25 → 最大化 1:28 0:583 2:25 → 元に戻す 1:1 0:52 2:25)
+local restored = { pi(0, 0, 0, 1, 40, true), pi(1, 2, 0, 52, 20), pi(2, 2, 21, 52, 19), pi(3, 55, 0, 25, 40) }
+check("plan: narrow right column after restore -> left column Left 27 + sidebar Right 27",
+    two(plan(restored, 28), 1, "Left", 27, 0, "Right", 27))
+check("plan: narrow right column (1 pane) -> fixed",
+    two(plan({ pi(0, 0, 0, 1, 24, true), pi(1, 2, 0, 100, 24), pi(2, 103, 0, 20, 24) }, 28), 1, "Left", 27, 0, "Right", 27))
+-- 最大化した直後で右列が 25 列: 先にサイドバーを縮め(右列が一時的に広がる)、次に左列の境目を右へ
+check("plan: narrow right column after maximize -> sidebar Left + left column Right",
+    two(plan({ pi(0, 0, 0, 300, 90, true), pi(1, 301, 0, 311, 45), pi(2, 301, 46, 311, 44), pi(3, 613, 0, 25, 90) }, 28),
+        0, "Left", 272, 1, "Right", 272))
+-- 左列が狭くて潰れる -> 直さない
 check("plan: collapsed left column -> nil (直さない)",
     plan({ pi(0, 0, 0, 1, 24, true), pi(1, 2, 0, 1, 12), pi(2, 2, 13, 1, 11), pi(3, 4, 0, 134, 24) }, 28) == nil)
 -- 左列の中が横に割れていても、全幅の pane があればそこから動かす
@@ -171,4 +181,17 @@ check("overflow: narrower -> 0", agents.tab_overflow({ pi(0, 0, 0, 28, 142, true
 if failed > 0 then
     print(failed .. " failed"); os.exit(1)
 end
+
+-- サイドバーの作り直しの間引き(すぐ終了するサイドバーを作り続けて画面がちらつくのを防ぐ)
+local allowed = agents.sidebar_create_allowed
+check("create: no history -> allowed", (allowed(nil, 100)))
+check("create: 2 recent -> allowed", (allowed({ 95, 99 }, 100)))
+check("create: 3 recent -> not allowed", not (allowed({ 92, 95, 99 }, 100)))
+check("create: old ones drop out of the window", (allowed({ 80, 85, 95, 99 }, 100)))
+do
+    local ok, recent = allowed({ 80, 90, 91, 99 }, 100)
+    check("create: 3 within 10s (90 is out) -> allowed, recent = 91,99", ok and #recent == 2 and recent[1] == 91 and recent[2] == 99)
+end
+check("create: exactly 10s ago is out", (allowed({ 90, 90, 90 }, 100)))
+
 print("all passed")
