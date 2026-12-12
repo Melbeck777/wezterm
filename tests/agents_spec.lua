@@ -242,4 +242,82 @@ do
 end
 check("create: exactly 10s ago is out", (allowed({ 90, 90, 90 }, 100)))
 
+-- full_height_plan: 全高でないサイドバーを全高にする移し直しの手順(ADR 0011)
+--   expected: { { pane, anchor, dir, percent }, ... }。percent は ±1 を許す
+local fhp = agents.full_height_plan
+local function moves_are(moves, expected)
+    if moves == nil or #moves ~= #expected then return false end
+    for n, e in ipairs(expected) do
+        local m = moves[n]
+        if m.pane ~= e[1] or m.anchor ~= e[2] or m.dir ~= e[3] or math.abs(m.percent - e[4]) > 1 then return false end
+    end
+    return true
+end
+-- neovim のタブ: 左上の pane の下に全幅の pane が 1 枚 → その pane を相方の下へ
+check("full: neovim tab -> B under A",
+    moves_are(fhp({ pi(0, 0, 0, 84, 34, true, 1), pi(1, 85, 0, 291, 34, nil, 2), pi(2, 0, 35, 376, 34, nil, 3) }),
+        { { 2, 1, "right", 92 }, { 3, 2, "bottom", 49 } }))
+-- 左列が上下・右に全高の列: 横の切れ目は R が跨ぐので無く、縦の切れ目が先
+check("full: left column split + right column -> R right of A, then B under A",
+    moves_are(fhp({ pi(0, 0, 0, 28, 20, true, 1), pi(1, 29, 0, 40, 20, nil, 2), pi(2, 0, 21, 69, 19, nil, 3),
+        pi(3, 70, 0, 50, 40, nil, 4) }),
+        { { 2, 1, "right", 76 }, { 4, 2, "right", 42 }, { 3, 2, "bottom", 48 } }))
+-- 下の段が横に 2 つ
+check("full: bottom row of 2 -> c1 under A, c2 right of c1",
+    moves_are(fhp({ pi(0, 0, 0, 28, 20, true, 1), pi(1, 29, 0, 91, 20, nil, 2), pi(2, 0, 21, 60, 19, nil, 3),
+        pi(3, 61, 21, 59, 19, nil, 4) }),
+        { { 2, 1, "right", 76 }, { 3, 2, "bottom", 48 }, { 4, 3, "right", 49 } }))
+-- 縦の切れ目がそろった 2x2(V[H[A,B],H[C,D]] 相当): 横の切れ目が先
+check("full: aligned 2x2 -> C under A, B right of A, D right of C",
+    moves_are(fhp({ pi(0, 0, 0, 28, 20, true, 1), pi(1, 29, 0, 31, 20, nil, 2), pi(2, 61, 0, 59, 20, nil, 3),
+        pi(3, 0, 21, 60, 19, nil, 4), pi(4, 61, 21, 59, 19, nil, 5) }),
+        { { 2, 1, "right", 76 }, { 4, 2, "bottom", 48 }, { 3, 2, "right", 49 }, { 5, 4, "right", 49 } }))
+-- 全幅で縦に 3 枚: 一番上の切れ目から
+check("full: 3 stacked -> B under A, C under B",
+    moves_are(fhp({ pi(0, 0, 0, 28, 13, true, 1), pi(1, 29, 0, 91, 13, nil, 2), pi(2, 0, 14, 120, 13, nil, 3),
+        pi(3, 0, 28, 120, 12, nil, 4) }),
+        { { 2, 1, "right", 76 }, { 3, 2, "bottom", 65 }, { 4, 3, "bottom", 46 } }))
+do
+    local m = fhp({ pi(0, 0, 0, 84, 34, true, 1), pi(1, 85, 0, 291, 34, nil, 2), pi(2, 0, 35, 376, 34, nil, 3) })
+    check("full: percent is an integer in 1..99", m and m[1].percent == math.floor(m[1].percent) and m[1].percent >= 1 and m[1].percent <= 99)
+end
+-- 1 手目はサイドバーが 28 列になる割合。狭いタブではサイドバーは合計の半分まで
+check("full: narrow tab -> sidebar gets half",
+    moves_are(fhp({ pi(0, 0, 0, 10, 10, true, 1), pi(1, 11, 0, 29, 10, nil, 2), pi(2, 0, 11, 40, 9, nil, 3) }),
+        { { 2, 1, "right", 50 }, { 3, 2, "bottom", 45 } }))
+check("full: already full height -> nil",
+    fhp({ pi(0, 0, 0, 28, 40, true, 1), pi(1, 29, 0, 91, 40, nil, 2) }) == nil)
+check("full: already full height, right side split -> nil",
+    fhp({ pi(0, 0, 0, 28, 40, true, 1), pi(1, 29, 0, 91, 20, nil, 2), pi(2, 29, 21, 91, 19, nil, 3) }) == nil)
+check("full: partner already split (height differs) -> nil",
+    fhp({ pi(0, 0, 0, 28, 20, true, 1), pi(1, 29, 0, 91, 10, nil, 2), pi(2, 29, 11, 91, 9, nil, 3),
+        pi(3, 0, 21, 120, 19, nil, 4) }) == nil)
+check("full: no sidebar -> nil", fhp({ pi(0, 0, 0, 120, 20, nil, 2), pi(1, 0, 21, 120, 19, nil, 3) }) == nil)
+check("full: sidebar only -> nil", fhp({ pi(0, 0, 0, 28, 20, true, 1) }) == nil)
+check("full: sidebar not at the top-left -> nil",
+    fhp({ pi(0, 0, 0, 120, 20, nil, 2), pi(1, 0, 21, 28, 19, true, 1), pi(2, 29, 21, 91, 19, nil, 3) }) == nil)
+-- 風車形(どの切れ目も跨がれる)は分けられないので直さない
+check("full: pinwheel (no cut) -> nil",
+    fhp({ pi(0, 0, 0, 8, 10, true, 1), pi(1, 9, 0, 16, 10, nil, 2), pi(2, 26, 0, 14, 25, nil, 3),
+        pi(3, 15, 26, 25, 14, nil, 4), pi(4, 0, 11, 14, 29, nil, 5), pi(5, 15, 11, 10, 14, nil, 6) }) == nil)
+
+-- 移し直しの回数制限(30 秒に 2 回まで。直らない形で繰り返さない)
+local rel = agents.relayout_allowed
+check("relayout: no history -> allowed", (rel(nil, 100)))
+check("relayout: 1 recent -> allowed", (rel({ 90 }, 100)))
+check("relayout: 2 within 30s -> not allowed", not (rel({ 80, 90 }, 100)))
+check("relayout: 31s ago is not counted", (rel({ 69, 90 }, 100)))
+
+-- check_key: LEADER b で消して戻したタブ(サイズ・pane の数が同じ)でも確かめ直す(ADR 0011)
+local ck = agents.check_key
+local before = { { id = 18, sidebar = true }, { id = 17 }, { id = 20 }, { id = 19 } }
+local after = { { id = 21, sidebar = true }, { id = 17 }, { id = 20 }, { id = 19 } }
+check("check_key: same size and count, new sidebar -> differs", ck(80, 24, before) ~= ck(80, 24, after))
+check("check_key: unchanged -> same", ck(80, 24, before) == ck(80, 24, before))
+check("check_key: size change -> differs", ck(80, 24, before) ~= ck(120, 24, before))
+check("check_key: no sidebar", ck(80, 24, { { id = 1 } }) == "80x24/1/-")
+
+if failed > 0 then
+    print(failed .. " failed"); os.exit(1)
+end
 print("all passed")

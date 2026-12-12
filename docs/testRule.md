@@ -42,5 +42,9 @@ busted / luacheck / stylua は使っていない(未導入)。シェルスクリ
   (例: `test_resize=<w>x<h>` で `window:set_inner_size`、`test_fs` で `window:toggle_fullscreen()`、`test_dump` で `tab:get_size()` と pane の合計幅をログに出す)。
   値は テスト用 GUI の zsh に `wezterm cli send-text` で `printf '\033]1337;SetUserVar=...'` を送って渡す。cli には必ず `WEZTERM_UNIX_SOCKET=<テスト用 GUI のソケット>` を付ける。
   確認の目安: 各タブで `left_col + cols` の最大がウィンドウの列数以下、`tab:get_size().cols` と pane の合計幅が一致、サイドバー(title が `agents`)が 28±1 列。
+- テスト用 GUI の最初のウィンドウは 80x24 と狭く、幅の補正の「pane が 10 列を切るなら直さない」に当たってサイドバーが 1 列に残ることがある。
+  リサイズの確認は先に `set_inner_size(1600, 1000)` などで普段に近い大きさにしてから行う。
+- サイドバーが全高にならない形(ADR 0011)は、orch の resume と同じ順(spawn → すぐ分割)ではサイドバーの方が先にできて再現しにくい。
+  左端を上下に分けたタブでサイドバーの pane を `kill-pane` する(作り直しで左上の pane を割る)か、LEADER b(テスト用ハンドラで `toggle_sidebar`)で消して戻すと再現できる。
 - テスト用ハンドラで `act.Multiple` に `ActivatePaneByIndex` を複数入れると、WezTerm 20240203 の GUI が CPU 90% 超で固まり cli も応答しなくなる(ADR 0007)。
   使わない。固まったらテスト用 GUI のプロセスだけを kill し、`~/.local/share/wezterm/gui-sock-<pid>` も消す。

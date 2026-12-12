@@ -543,6 +543,129 @@ function M.sidebar_width_plan(infos, want, meta)
     return { step(leaf.index, -d), step(sb.index, d) }
 end
 
+-- サイドバーを全高にするための移し直しの手順(純粋関数。ADR 0011)
+--   ADR 0007 の作り方(左上の pane を左に割る)では、左端の列が上下に分かれたタブでサイドバーが左上の pane の高さだけになり、
+--   その下に pane が全幅で入り込む。Lua には pane を移す API が無いので、cli(scripts/pane-move.sh relayout)で
+--   サイドバーの相方 A 以外の pane を、A を起点に元の配置のまま写して移し直す。
+--   手順はサイドバー以外の全 pane(相方を含む)を一時タブへ退避してから前から順に戻す前提(pane-move.sh relayout)。
+--   1 手目は相方をサイドバーの右へ(サイドバーが SIDEBAR_COLS 列になる割合で)。
+--   配置の座標からは分割の木が分からないので、上から下(左から右)まで通る切れ目で再帰的に二つに分け、
+--   分けるたびに「後ろ側の左上の pane を、前側の起点 pane の下(右)へ、元の割合で移す」を 1 手とする(横の切れ目を先に)。
+--   infos: pane_infos と同じ形 { index, id, left, top, width, height, sidebar }
+--   戻り値: { { pane, anchor, dir = "bottom"|"right", percent = 1..99 }, ... }(前から順に行う)/ 直さない・直せないなら nil
+function M.full_height_plan(infos)
+    local sb
+    local others = {}
+    for _, p in ipairs(infos) do
+        if p.sidebar then sb = sb or p else table.insert(others, p) end
+    end
+    if not sb or #others == 0 then return nil end
+    local bottom = 0
+    for _, p in ipairs(infos) do bottom = math.max(bottom, p.top + p.height) end
+    if sb.left == 0 and sb.top == 0 and sb.height >= bottom then return nil end -- すでに全高
+    if sb.left ~= 0 or sb.top ~= 0 then return nil end
+
+    -- 相方: サイドバーの右隣で、上端・高さがサイドバーと同じ 1 枚の pane(割られていたら写し方が決まらないので直さない)
+    local partner
+    for _, p in ipairs(others) do
+        if p.left == sb.left + sb.width + 1 and p.top == sb.top and p.height == sb.height then partner = p; break end
+    end
+    if not partner then return nil end
+
+    -- 仮の配置: サイドバーが無かったときの形(相方がサイドバーの場所まで広がっている)
+    local set = {}
+    for _, p in ipairs(others) do
+        local c = { id = p.id, left = p.left, top = p.top, width = p.width, height = p.height }
+        if p == partner then
+            c.left = sb.left
+            c.width = p.width + sb.width + 1
+        end
+        table.insert(set, c)
+    end
+
+    local moves = {}
+    local function clamp(x) return math.min(math.max(math.floor(x + 0.5), 1), 99) end
+    local function bounds(s)
+        local r = { left = math.huge, top = math.huge, right = 0, bottom = 0 }
+        for _, p in ipairs(s) do
+            r.left = math.min(r.left, p.left)
+            r.top = math.min(r.top, p.top)
+            r.right = math.max(r.right, p.left + p.width)
+            r.bottom = math.max(r.bottom, p.top + p.height)
+        end
+        return r
+    end
+    -- 区切り(横なら top/height、縦なら left/width)で最小の有効な切れ目を返す
+    local function find_cut(s, r, pos, len)
+        local best
+        for _, p in ipairs(s) do
+            if p[pos] > r[pos] then
+                local c = p[pos] - 1
+                local ok = true
+                for _, q in ipairs(s) do
+                    if not (q[pos] + q[len] <= c or q[pos] >= c + 1) then ok = false; break end
+                end
+                if ok and (not best or c < best) then best = c end
+            end
+        end
+        return best
+    end
+
+    -- 起点(anchor)は set の左上の pane。その手順の時点でまだ割られていない(set の領域全体を占めている)
+    local function split(s, anchor_id)
+        if #s == 1 then return true end
+        local r = bounds(s)
+        local pos, len, dir, far = "top", "height", "bottom", "bottom"
+        local c = find_cut(s, r, pos, len)
+        if not c then
+            pos, len, dir, far = "left", "width", "right", "right"
+            c = find_cut(s, r, pos, len)
+        end
+        if not c then return false end -- 2 枚以上なのに切れ目で分けられない
+        local first, second = {}, {}
+        for _, p in ipairs(s) do
+            table.insert(p[pos] < c and first or second, p)
+        end
+        local r2 = bounds(second)
+        local f
+        for _, p in ipairs(second) do
+            if p.left == r2.left and p.top == r2.top then f = p; break end
+        end
+        if not f then return false end
+        local start = r[pos] -- r.top / r.left
+        table.insert(moves, {
+            pane = f.id,
+            anchor = anchor_id,
+            dir = dir,
+            percent = clamp(100 * (r[far] - (c + 1)) / (r[far] - start)),
+        })
+        return split(first, anchor_id) and split(second, f.id)
+    end
+
+    -- 最初の 1 手: 相方をサイドバーの右へ戻す。全 pane を退避するとタブにはサイドバーだけが残るので、
+    -- ここでサイドバーの幅をちょうど want 列にできる(残りは元の割合で写す)。
+    -- 相方の下を割る形だと、細い相方を割ったサイドバーが細いまま残り、LEADER b で消して戻すたびに左の列が痩せた(テスト用 GUI)
+    local whole = bounds(set)
+    local W = whole.right - whole.left
+    local want = math.min(M.SIDEBAR_COLS, math.floor((W - 1) / 2))
+    table.insert(moves, { pane = partner.id, anchor = sb.id, dir = "right", percent = clamp(100 * (W - want - 1) / W) })
+    if not split(set, partner.id) then return nil end
+    return moves
+end
+
+-- 移し直しをしてよいか(純粋関数。sidebar_create_allowed と同じ形)。直らない形で移し直しを繰り返さないための回数制限
+--   戻り値: してよいか, 直近の履歴(古いものを捨てたもの)
+M.RELAYOUT_MAX = 2
+M.RELAYOUT_WINDOW = 30
+M.RELAYOUT_GUARD = 3 -- 移し直しを始めたタブは、この秒数のあいだ移し直し・幅の補正をしない(cli の移動が終わるのを待つ)
+function M.relayout_allowed(history, now)
+    local recent = {}
+    for _, t in ipairs(history or {}) do
+        if now - t < M.RELAYOUT_WINDOW then table.insert(recent, t) end
+    end
+    return #recent < M.RELAYOUT_MAX, recent
+end
+
 -- pane の合計幅がタブの幅を超えている列数(純粋関数)。top_level 分割で一度ずれたタブは Lua からは直せない(ADR 0007)
 function M.tab_overflow(infos, tab_cols)
     local max_right = 0
@@ -572,9 +695,12 @@ end
 
 -- アクティブタブにサイドバーが無ければ左端に差し込む/不要なら閉じる。そのタブと pane 一覧を返す
 local giveup = {} -- tab_id -> true(作り直しを控えたことを知らせた。1 タブ 1 回)
+local relayout_until = {} -- tab_id -> この時刻(秒)までは移し直し中(ADR 0011)
 local function ensure_sidebar(window)
     local tab = window:mux_window():active_tab()
     if not tab then return nil, nil end
+    -- 移し直しの途中はタブにサイドバーだけが残る瞬間がある。ここで「他の pane が無い」と閉じないよう、何もしない
+    if relayout_until[tab:tab_id()] and relayout_until[tab:tab_id()] > os.time() then return tab, nil end
     local infos = pane_infos(tab)
     local sidebars, others = {}, {}
     for _, i in ipairs(infos) do
@@ -631,12 +757,73 @@ end
 -- サイドバーの幅を 28 列へ戻す(タブのサイズ・pane の数が前回と変わったときだけ)・ずれたタブを知らせる
 --   AdjustPaneSize はタブのアクティブ pane に効くので、手順ごとに対象の pane を一度アクティブにしてから送り、最後に元に戻す。
 --   act.Multiple にまとめると GUI が固まった(ADR 0007)ので、perform_action を 1 つずつ送る(GUI が順に処理する)
-local checked = {} -- tab_id -> "cols x rows / pane 数"
+local checked = {} -- tab_id -> M.check_key(...)
+
+-- 幅・全高を確かめ直すかを決めるキー(純粋関数)。タブのサイズ・pane の数・サイドバーの pane id
+--   サイドバーの id を入れないと、LEADER b で消して戻したタブ(サイズも pane の数も前と同じ)を確かめず、
+--   戻したサイドバーが全高にも 28 列にもならなかった(テスト用 GUI で発見。ADR 0011)
+function M.check_key(cols, rows, infos)
+    local sb = "-"
+    for _, i in ipairs(infos) do
+        if i.sidebar then sb = tostring(i.id); break end
+    end
+    return cols .. "x" .. rows .. "/" .. #infos .. "/" .. sb
+end
 local warned = {}  -- tab_id -> true(ずれの通知は 1 タブ 1 回)
+
+-- サイドバーを全高にする移し直し(ADR 0011)
+--   pane_move.lua と同じ scripts/pane-move.sh を使う。pane_move は agents を require しているので、
+--   ここで require すると循環する。スクリプトと wezterm 実行ファイルの場所は pane_move.lua と同じ式で求める
+local PANE_MOVE_SCRIPT = wezterm.config_dir .. "/scripts/pane-move.sh"
+local WEZTERM_BIN = wezterm.executable_dir .. "/wezterm"
+local relayout_giveup = {} -- サイドバーの pane id -> true(回数制限を超えたことのログは 1 タブ 1 回)
+local function start_relayout(window, tab, infos, moves, active)
+    local tab_id = tab:tab_id()
+    local tab_key = tostring(tab_id)
+    -- 回数はサイドバーごとに数える。LEADER b で消して戻すと新しいサイドバーになるので、続けて戻しても毎回直す。
+    -- 同じサイドバーで直らないとき(cli の失敗など)だけ止まる(タブごとに数えると、30 秒に 3 回戻したとき 3 回目が直らなかった)
+    local sb_key = tab_key
+    for _, i in ipairs(infos) do
+        if i.sidebar then sb_key = tostring(i.id); break end
+    end
+    local tries = wezterm.GLOBAL.agent_relayout_tries or {}
+    local now = os.time()
+    local allowed, recent = M.relayout_allowed(tries[sb_key], now)
+    if not allowed then
+        if not relayout_giveup[sb_key] then
+            relayout_giveup[sb_key] = true
+            wezterm.log_warn("agents: タブ " .. tab_key .. " のサイドバーを全高に直せないため、移し直しを控えます("
+                .. M.RELAYOUT_WINDOW .. " 秒に " .. M.RELAYOUT_MAX .. " 回まで)")
+        end
+        return
+    end
+    table.insert(recent, now)
+    tries[sb_key] = recent
+    wezterm.GLOBAL.agent_relayout_tries = tries
+
+    -- 移し直した後のサイドバーはタブ直下になる(幅の補正はタブ直下の手順を使う)ので、作り方の記録を消す
+    local meta = wezterm.GLOBAL.agent_sidebar_meta or {}
+    for _, i in ipairs(infos) do
+        if i.sidebar then meta[tostring(i.id)] = nil; break end
+    end
+    wezterm.GLOBAL.agent_sidebar_meta = meta
+
+    relayout_until[tab_id] = now + M.RELAYOUT_GUARD
+    checked[tab_id] = nil
+
+    local active_id = active and active.id or tab:active_pane():pane_id()
+    local args = { "/bin/sh", PANE_MOVE_SCRIPT, WEZTERM_BIN, "relayout", tostring(active_id) }
+    for _, m in ipairs(moves) do
+        table.insert(args, string.format("%d:%d:%s:%d", m.pane, m.anchor, m.dir, m.percent))
+    end
+    -- 手順は順番どおりに行う必要があるので、1 プロセスにまとめて渡す(別々に起動すると順番が保証されない)
+    wezterm.background_child_process(args)
+    wezterm.log_info("agents: タブ " .. tab_key .. " のサイドバーを全高にするため pane を移し直します(" .. #moves .. " 手)")
+end
 local function keep_sidebar_width(window, pane, tab, infos)
     if not tab or not infos or not sidebar_enabled() then return end
     local size = tab:get_size()
-    local key = size.cols .. "x" .. size.rows .. "/" .. #infos
+    local key = M.check_key(size.cols, size.rows, infos)
     local id = tab:tab_id()
     if checked[id] == key then return end
     checked[id] = key
@@ -644,6 +831,17 @@ local function keep_sidebar_width(window, pane, tab, infos)
     for _, i in ipairs(infos) do
         if i.is_zoomed then return end -- ズーム中は位置が当てにならない
         if i.is_active then active = i end
+    end
+
+    -- サイドバーが全高でなければ移し直す(ADR 0011)。移し直した後の幅は次の確認で直す
+    if relayout_until[id] and relayout_until[id] > os.time() then
+        checked[id] = nil -- 移し直しの途中は配置が当てにならない。終わったら次の update-status で確かめ直す
+        return
+    end
+    local moves = M.full_height_plan(infos)
+    if moves then
+        start_relayout(window, tab, infos, moves, active)
+        return
     end
 
     if not warned[id] and M.tab_overflow(infos, size.cols) > 0 then
