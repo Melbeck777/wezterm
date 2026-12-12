@@ -9,7 +9,7 @@ WezTerm の設定リポジトリ。`~/.config/wezterm` はこのリポジトリ�
 | --- | --- |
 | `wezterm.lua` | エントリポイント。見た目(フォント・色・タブ)、LEADER(Cmd+q)、各モジュールの `setup()` 呼び出し |
 | `keybinds.lua` | キー割り当て(`keys`)とキーテーブル(`key_tables`)。動作の中身は各モジュールの関数を呼ぶだけにする |
-| `agents.lua` | AI エージェントセッションの状態管理・一覧(ピッカー / 右ステータス / 左サイドバー)。ADR 0001・0002・0007・0009 |
+| `agents.lua` | AI エージェントセッションの状態管理・一覧(ピッカー / 右ステータス / 左サイドバー)。ADR 0001・0002・0007・0009・0011 |
 | `sidebar_tree.lua` | サイドバーの木(タブ → owner → 子)の組み立て・並び順。`.orchestra.json` を 5 秒に 1 回読む(書かない)。ADR 0009・0010 |
 | `tab_name.lua` | タブバーのタブ名(付けた名前 → Claude のセッション名 → ディレクトリ名)と LEADER+. の名前変更 |
 | `window_name.lua` | ウィンドウ名。`format-window-title` でネイティブのタイトルバーに表示、LEADER+, で変更。ADR 0004 |
@@ -17,7 +17,7 @@ WezTerm の設定リポジトリ。`~/.config/wezterm` はこのリポジトリ�
 | `scripts/agent-sidebar.sh` | サイドバー pane で動くプロセス(入力待ちのみ。描画は agents.lua) |
 | `scripts/agent-state.sh` | Claude Code hooks から呼ばれ、OSC 1337 で pane に状態を通知する |
 | `scripts/claude-hooks.json` | `~/.claude/settings.json` に登録する hooks の定義 |
-| `scripts/pane-move.sh` | `wezterm cli` で pane を移動する(pane_move.lua から呼ばれる) |
+| `scripts/pane-move.sh` | `wezterm cli` で pane を移動する(pane_move.lua から呼ばれる。`relayout` は agents.lua から。ADR 0011) |
 | `tests/` | luajit で動く単体テスト。`tests/stub.lua` が wezterm モジュールのスタブ |
 | `docs/adr/` | 設計判断の記録 |
 
@@ -51,3 +51,4 @@ agents.lua ──(update-status 内で遅延 require)──> pane_move.status_la
   (`act.Multiple` にまとめると GUI が固まる)。pane の合計幅が `tab:get_size()` を超えるタブは 1 回だけトーストで知らせる。
   サイドバーのスクリプトが無いときは作らず、すぐ終了するサイドバーは 1 タブ 10 秒に 3 回までしか作り直さない(ちらつき防止)。
   毎回の負荷はアクティブなタブの `get_size()` と文字列比較だけ。
+  幅を確かめる前に、サイドバーが全高でなければ(左上の pane の高さだけ)`full_height_plan` の手順で pane を移し直す(`scripts/pane-move.sh relayout`。サイドバー以外を一時タブへ退避してから写して戻し、サイドバーは 28 列になる。3 秒のガード・サイドバーごとに 30 秒に 2 回まで。ADR 0011)。確かめ直すかはサイズ・pane の数・サイドバーの pane id で決める(`check_key`)。

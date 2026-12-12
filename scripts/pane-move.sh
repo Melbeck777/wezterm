@@ -4,6 +4,9 @@
 #          pane-move.sh <wezterm 実行ファイル> into <pane A> <pane D>   A を D の右に差し込み、A にフォーカス(別タブ/別ウィンドウ用)
 #          pane-move.sh <wezterm 実行ファイル> insert <pane A> <pane D> <--left|--right|--top|--bottom>
 #                                                  A を D の指定側に差し込み(D を半分に割る)、A にフォーカス(ADR 0005)
+#          pane-move.sh <wezterm 実行ファイル> relayout <戻すアクティブ pane> <pane:anchor:dir:percent>...
+#                                                  pane を順に anchor の dir(bottom|right)側へ percent % で移し直し、
+#                                                  最後にアクティブ pane を戻す(サイドバーを全高にする。ADR 0011)
 #
 # 同じタブの中で `split-pane --move-pane-id` を使うと、移動元を外した後の pane 番号のずれで
 # "invalid pane_index" になり、移動中の pane が画面から消えることがある(20240203)。
@@ -56,6 +59,62 @@ case "$op" in
         # 2. D の指定側へ戻す(大きさは split-pane の既定 = D を半分に割る)
         cli split-pane --pane-id "$b" "$c" --move-pane-id "$a" >/dev/null
         cli activate-pane --pane-id "$a"
+        ;;
+    relayout)
+        # 手順は agents.full_height_plan が決めた順に行う(起点はその時点でまだ割られていない)。
+        # 1 手ごとに一時タブへ退避してから起点の隣へ戻す(同じタブ内の move は番号ずれで pane が消える。ADR 0003)。
+        # set -e なので途中で失敗したらそこで止まる(移しかけの pane は一時タブに残る。ADR 0011)
+        active=$3
+        shift 3
+        # 先に全手順を確かめる(不正な手順があれば 1 手も動かさない)
+        for m in "$@"; do
+            p=${m%%:*}
+            rest=${m#*:}
+            anchor=${rest%%:*}
+            rest=${rest#*:}
+            dir=${rest%%:*}
+            pct=${rest#*:}
+            case "$p:$anchor" in
+                *[!0-9:]*|:*|*:)
+                    echo "invalid pane id: $m" >&2
+                    exit 2
+                    ;;
+            esac
+            case "$dir" in
+                bottom|right) ;;
+                *)
+                    echo "invalid direction: $m" >&2
+                    exit 2
+                    ;;
+            esac
+            case "$pct" in
+                ''|*[!0-9]*)
+                    echo "invalid percent: $m" >&2
+                    exit 2
+                    ;;
+            esac
+            if [ "$pct" -lt 1 ] || [ "$pct" -gt 99 ]; then
+                echo "invalid percent: $m" >&2
+                exit 2
+            fi
+        done
+        # 1. 移す pane を先にすべて一時タブへ退避する。残したまま起点を割ると、あとで抜いた pane の分が
+        #    最後の子にすべて渡り、割合が崩れる(テスト用 GUI で 11 行の pane が 5 行になった)。
+        #    退避した後はサイドバーと相方だけが残り、相方がタブの全体を占める(どの手でも起点はその領域全体を占める)
+        for m in "$@"; do
+            cli move-pane-to-new-tab --pane-id "${m%%:*}" >/dev/null
+        done
+        # 2. 前から順に起点の隣へ戻す
+        for m in "$@"; do
+            p=${m%%:*}
+            rest=${m#*:}
+            anchor=${rest%%:*}
+            rest=${rest#*:}
+            dir=${rest%%:*}
+            pct=${rest#*:}
+            cli split-pane --pane-id "$anchor" "--$dir" --percent "$pct" --move-pane-id "$p" >/dev/null
+        done
+        cli activate-pane --pane-id "$active"
         ;;
     *)
         echo "unknown op: $op" >&2
