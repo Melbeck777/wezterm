@@ -13,7 +13,7 @@ WezTerm の設定リポジトリ。`~/.config/wezterm` はこのリポジトリ�
 | `sidebar_tree.lua` | サイドバーの木(タブ → owner → 子)の組み立て・並び順。`.orchestra.json` を 5 秒に 1 回読む(書かない)。ADR 0009・0010 |
 | `tab_name.lua` | タブバーのタブ名(付けた名前 → Claude のセッション名 → ディレクトリ名)と LEADER+. の名前変更 |
 | `window_name.lua` | ウィンドウ名。`format-window-title` でネイティブのタイトルバーに表示、LEADER+, で変更。ADR 0004 |
-| `pane_move.lua` | pane の入れ替え・別タブ / ウィンドウへの移動。サイドバーは固定。ADR 0003。差し込み(切り取り→貼り付け)。ADR 0005 |
+| `pane_move.lua` | pane の入れ替え・別タブ / ウィンドウへの移動。サイドバーは固定。ADR 0003。差し込み(切り取り→貼り付け)。ADR 0005。フォーカスの方向移動でサイドバーを飛ばす。ADR 0008 |
 | `scripts/agent-sidebar.sh` | サイドバー pane で動くプロセス(入力待ちのみ。描画は agents.lua) |
 | `scripts/agent-state.sh` | Claude Code hooks から呼ばれ、OSC 1337 で pane に状態を通知する |
 | `scripts/claude-hooks.json` | `~/.claude/settings.json` に登録する hooks の定義 |
@@ -31,7 +31,7 @@ wezterm.lua ──require──> agents.lua      (setup: update-status / window-
      │       └─require──> window_name.lua (setup: format-window-title)
      └─require──> keybinds.lua ──> agents.lua / pane_move.lua / window_name.lua の関数をキーに割り当てる
 pane_move.lua ──background_child_process──> scripts/pane-move.sh ──> wezterm cli
-pane_move.lua ──> agents.is_sidebar()(サイドバーを入れ替えの対象から外す)
+pane_move.lua ──> agents.is_sidebar()(サイドバーを入れ替え・フォーカスの方向移動の対象から外す)
 agents.lua ──(update-status 内で遅延 require)──> pane_move.status_label(window)(右ステータス先頭の「✂ 移動待ち」、残った差し込み用キーテーブルの片付け)
 ```
 

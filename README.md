@@ -21,7 +21,7 @@ WezTerm の設定。`~/.config/wezterm` をこのリポジトリへの symlink �
 | --- | --- |
 | LEADER d / LEADER r | 上下に分割 / 左右に分割 |
 | LEADER x | pane を閉じる |
-| LEADER h / j / k / l | 左 / 下 / 上 / 右の pane へフォーカス移動 |
+| LEADER h / j / k / l | 左 / 下 / 上 / 右の pane へフォーカス移動(サイドバーには移らない) |
 | LEADER a → h / j / k / l | 同上(1 秒間のキーテーブル) |
 | LEADER s → h / j / k / l | サイズ調整(連打可。Enter で抜ける) |
 | LEADER z | ズーム(選択中の pane だけ表示)の切り替え |
@@ -33,6 +33,8 @@ WezTerm の設定。`~/.config/wezterm` をこのリポジトリへの symlink �
 | **LEADER i → (相手へ移動) → LEADER i → h / j / k / l** | 選択中の pane を切り取り、相手の pane の左 / 下 / 上 / 右に差し込む(相手を半分に割る)。Esc で取り消し |
 
 pane の入れ替え・移動について(ADR 0003):
+- サイドバーには LEADER h / j / k / l(LEADER a → h / j / k / l も)でフォーカスが移らない(隣がサイドバーなら何もしない。ADR 0008)。
+  マウスのクリックと Ctrl+Shift+[ では今までどおり入れるので、出るときは LEADER l。
 - サイドバーは固定。隣がサイドバーしかなければ Cmd+h は何もしない。Cmd+s でサイドバーを選んでも自動で元に戻る。
 - 中のプロセスはそのまま(pane_id も変わらないので orchestrator の send / peek に影響しない)。
 - 入れ替えの途中で一時的な pane / タブが一瞬見えることがある。

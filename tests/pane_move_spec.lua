@@ -51,6 +51,61 @@ local TL = { id = 11, left = 0, top = 0, width = 20, height = 10 }
 local BR = { id = 12, left = 21, top = 11, width = 20, height = 10 }
 check("斜めの pane は隣ではない", pm.neighbor({ TL, BR }, 11, "Right") == nil)
 
+-- nearest: サイドバーも含めて一番近い隣を返す(ADR 0008)
+check("nearest: A の左はサイドバー", pm.nearest(layout, 2, "Left") == S)
+check("nearest: B の左は A", pm.nearest(layout, 3, "Left") == A)
+check("nearest: 端なら nil", pm.nearest(layout, 3, "Right") == nil)
+check("nearest: サイドバーの右は A", pm.nearest(layout, 1, "Right") == A)
+
+-- focus_blocked: LEADER h/j/k/l で隣がサイドバーなら止める(ADR 0008)
+check("focus_blocked: A から左(サイドバー)は止める", pm.focus_blocked(layout, 2, "Left") == true)
+check("focus_blocked: B から左(A)は止めない", pm.focus_blocked(layout, 3, "Left") == false)
+check("focus_blocked: A から右(C)は止めない", pm.focus_blocked(layout, 2, "Right") == false)
+check("focus_blocked: B から下(C)は止めない", pm.focus_blocked(layout, 3, "Down") == false)
+check("focus_blocked: 端(B の右)は止めない(WezTerm に任せる)", pm.focus_blocked(layout, 3, "Right") == false)
+check("focus_blocked: サイドバーから右(A)へは出られる", pm.focus_blocked(layout, 1, "Right") == false)
+check("focus_blocked: サイドバーから左(端)は止めない", pm.focus_blocked(layout, 1, "Left") == false)
+check("focus_blocked: サイドバーが無いタブでは止めない", pm.focus_blocked({ A, B, C }, 2, "Left") == false)
+check("focus_blocked: 存在しない pane は止めない", pm.focus_blocked(layout, 99, "Left") == false)
+-- 上下に分割した pane(左端) の左もサイドバー
+local TopL = { id = 20, left = 29, top = 0, width = 35, height = 11 }
+local BotL = { id = 21, left = 29, top = 12, width = 35, height = 12 }
+check("focus_blocked: 左列の下の pane から左も止める", pm.focus_blocked({ S, TopL, BotL }, 21, "Left") == true)
+check("focus_blocked: 左列の上から下は止めない", pm.focus_blocked({ S, TopL, BotL }, 20, "Down") == false)
+
+-- focus_direction: callback の中身(mock の tab / pane / window で実行)
+local function focus_mocks(infos, active_id)
+    local wez = package.loaded.wezterm
+    wez.GLOBAL.agent_sidebar_panes = {}
+    local list = {}
+    for _, i in ipairs(infos) do
+        if i.sidebar then wez.GLOBAL.agent_sidebar_panes[tostring(i.id)] = true end
+        local p = { id = i.id }
+        function p:pane_id() return self.id end
+        function p:get_user_vars() return {} end
+        table.insert(list, { pane = p, left = i.left, top = i.top, width = i.width, height = i.height })
+    end
+    local tab = { panes_with_info = function() return list end }
+    local active
+    for _, i in ipairs(list) do
+        if i.pane.id == active_id then active = i.pane end
+    end
+    function active:tab() return tab end
+    local window = { actions = {} }
+    function window:perform_action(a, _) table.insert(self.actions, a) end
+    return window, active
+end
+local fw, fp = focus_mocks(layout, 2)
+pm.focus_direction("Left").fn(fw, fp)
+check("focus_direction: 隣がサイドバーなら何もしない", #fw.actions == 0)
+fw, fp = focus_mocks(layout, 2)
+pm.focus_direction("Right").fn(fw, fp)
+check("focus_direction: それ以外は ActivatePaneDirection", #fw.actions == 1 and fw.actions[1].name == "ActivatePaneDirection" and fw.actions[1].args == "Right")
+fw, fp = focus_mocks(layout, 1)
+pm.focus_direction("Right").fn(fw, fp)
+check("focus_direction: サイドバーから右へは移れる", #fw.actions == 1 and fw.actions[1].args == "Right")
+package.loaded.wezterm.GLOBAL.agent_sidebar_panes = nil
+
 -- misplaced_sidebar
 check("サイドバーが左端なら nil", pm.misplaced_sidebar(layout) == nil)
 check("サイドバーが無ければ nil", pm.misplaced_sidebar({ A, B, C }) == nil)
@@ -70,6 +125,7 @@ check("候補が無くても新規だけは出る", #pm.choices({}, "+ 新しい
 
 -- アクション: キーに割り当てる値が作れる
 check("swap_direction は callback を返す", pm.swap_direction("Left").name == "callback")
+check("focus_direction は callback を返す", pm.focus_direction("Left").name == "callback")
 check("swap_select は PaneSelect(SwapWithActive)", pm.swap_select.name == "PaneSelect" and pm.swap_select.args.mode == "SwapWithActive")
 check("insert_key は callback を返す", pm.insert_key().name == "callback")
 check("insert_direction は callback を返す", pm.insert_direction("Left").name == "callback")
