@@ -140,3 +140,9 @@ wezterm --config-file wezterm.lua show-keys --lua > /dev/null   # 設定の読�
 ```
 
 詳しくは [docs/testRule.md](docs/testRule.md)。
+
+## 見回り（patrol）の起動
+
+Claude のオーケストレータの見回り（dotfiles-claude の `skills/orchestrator/scripts/patrol.py`）を、WezTerm の子プロセスとして 1 分おきに `--if-due` で呼ぶ（15 分たっていなければ patrol.py が何もしない）。
+launchd から起動した python3 は macOS の許可確認で ~/Documents の下を読めないため、書類への許可を持つ WezTerm から起動する。実装は `patrol.lua`、判断の記録は dotfiles-claude の ADR-0014。
+patrol.py が無ければ何もしない。ログは `~/Library/Logs/claude-patrol.log`。
