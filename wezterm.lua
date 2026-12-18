@@ -5,6 +5,7 @@ agents.setup()
 require("pane_move").setup() -- PaneSelect でサイドバーと入れ替わったら戻す(ADR 0003)
 local window_name = require("window_name")
 window_name.setup()
+require("patrol").setup() -- 見回り(dotfiles-claude の patrol.py)を WezTerm の子プロセスとして起動する(dotfiles-claude ADR-0014)
 
 config.automatically_reload_config = true
 local home = wezterm.home_dir
