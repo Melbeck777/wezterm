@@ -7,6 +7,7 @@ luajit tests/agents_spec.lua
 luajit tests/pane_move_spec.lua
 luajit tests/keybinds_spec.lua
 luajit tests/window_name_spec.lua
+luajit tests/patrol_spec.lua
 luajit tests/sidebar_tree_spec.lua
 luajit tests/tab_name_spec.lua
 # 設定がエラーなく読み込めるか(再読み込みでエラーが出ないことの代替確認)
